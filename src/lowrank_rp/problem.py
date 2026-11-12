@@ -31,8 +31,8 @@ class LowRankCovariance:
         if np.any(~np.isfinite(U)):
             raise ValueError("U contains non-finite values.")
 
-        object.__setattr__(self, "d", d)
-        object.__setattr__(self, "U", U)
+        object.__setattr__(self, "d", d.copy())
+        object.__setattr__(self, "U", U.copy())
 
         if self.E is None:
             return
@@ -44,16 +44,28 @@ class LowRankCovariance:
             if np.any(~np.isfinite(residual.data)):
                 raise ValueError("E contains non-finite values.")
             difference = residual - residual.T
-            if difference.nnz and np.max(np.abs(difference.data)) > 1e-12:
-                raise ValueError("E must be symmetric.")
-            object.__setattr__(self, "E", residual)
+            max_asymmetry = (
+                float(np.max(np.abs(difference.data))) if difference.nnz else 0.0
+            )
+            scale = float(np.max(np.abs(residual.data))) if residual.nnz else 1.0
+            if max_asymmetry > 1e-10 * max(1.0, scale):
+                raise ValueError(
+                    "Sparse E must be symmetric "
+                    f"(max |E - E.T| = {max_asymmetry:.2e})."
+                )
+            object.__setattr__(self, "E", (0.5 * (residual + residual.T)).tocsr())
         else:
             residual = np.asarray(self.E, dtype=np.float64)
             if np.any(~np.isfinite(residual)):
                 raise ValueError("E contains non-finite values.")
-            if not np.allclose(residual, residual.T, rtol=1e-12, atol=1e-12):
-                raise ValueError("E must be symmetric.")
-            object.__setattr__(self, "E", residual)
+            max_asymmetry = float(np.max(np.abs(residual - residual.T)))
+            scale = float(np.max(np.abs(residual))) if residual.size else 1.0
+            if max_asymmetry > 1e-10 * max(1.0, scale):
+                raise ValueError(
+                    "Dense E must be symmetric "
+                    f"(max |E - E.T| = {max_asymmetry:.2e})."
+                )
+            object.__setattr__(self, "E", 0.5 * (residual + residual.T))
 
     @property
     def n(self) -> int:
@@ -74,9 +86,9 @@ class LowRankCovariance:
             raise ValueError(f"v must have shape ({self.n},), got {vector.shape}.")
         out = self.d * vector
         if self.k:
-            out = out + self.U @ (self.U.T @ vector)
+            out += self.U @ (self.U.T @ vector)
         if self.E is not None:
-            out = out + self.E @ vector
+            out += self.E @ vector
         return np.asarray(out).reshape(self.n)
 
     def diag(self) -> np.ndarray:
@@ -190,41 +202,62 @@ def make_sparse_block_perturbed(
     n: int,
     k: int,
     n_blocks: int = 10,
-    block_strength: float = 0.25,
+    block_strength: float = 0.35,
+    mode: str = "heterogeneous",
     seed: int = 42,
 ) -> RiskParityProblem:
-    """Generate low-rank covariance with sparse symmetric industry blocks."""
+    """Generate low-rank covariance with sparse symmetric industry blocks.
+
+    ``equicorr`` creates zero-diagonal blocks with positive eigenvalues up to
+    ``block_strength``. ``heterogeneous`` creates randomized rank-two block
+    structure. Both modes cap the negative spectrum above -0.85 relative to D,
+    preserving positive definiteness even when positive eigenvalues exceed one.
+    """
     _validate_dimensions(n, k)
     if n_blocks <= 0:
         raise ValueError("n_blocks must be positive.")
-    if not 0.0 <= block_strength < 0.9:
-        raise ValueError("block_strength must be in [0.0, 0.9) to guarantee PD.")
+    if not np.isfinite(block_strength) or block_strength < 0.0:
+        raise ValueError("block_strength must be finite and non-negative.")
+    if mode not in {"equicorr", "heterogeneous"}:
+        raise ValueError("mode must be 'equicorr' or 'heterogeneous'.")
     rng = np.random.default_rng(seed)
     d, U = _make_realistic_factors(rng, n, k)
 
-    rows: list[int] = []
-    cols: list[int] = []
-    values: list[float] = []
-    for block in np.array_split(np.arange(n), min(n_blocks, n)):
-        size = len(block)
+    blocks: list[sparse.spmatrix] = []
+    for indices in np.array_split(np.arange(n), min(n_blocks, n)):
+        size = len(indices)
         if size <= 1 or block_strength == 0.0:
+            blocks.append(sparse.csr_matrix((size, size), dtype=np.float64))
             continue
-        rho = block_strength / (size - 1)
-        sqrt_d = np.sqrt(d[block])
-        for i_local in range(size):
-            for j_local in range(size):
-                if i_local != j_local:
-                    rows.append(int(block[i_local]))
-                    cols.append(int(block[j_local]))
-                    values.append(float(rho * sqrt_d[i_local] * sqrt_d[j_local]))
 
-    residual = sparse.csr_matrix(
-        (values, (rows, cols)), shape=(n, n), dtype=np.float64
-    )
+        if mode == "equicorr":
+            strength = min(block_strength, 0.85 * (size - 1))
+            correlation = np.full(
+                (size, size), strength / (size - 1), dtype=np.float64
+            )
+            np.fill_diagonal(correlation, 0.0)
+        else:
+            g = rng.uniform(0.4, 1.0, size=(size, 1))
+            h = rng.standard_normal(size=(size, 1)) * 0.35
+            correlation = g @ g.T + h @ h.T
+            np.fill_diagonal(correlation, 0.0)
+            eigenvalues = np.linalg.eigvalsh(correlation)
+            positive_max = max(float(eigenvalues[-1]), 1e-12)
+            negative_min = float(eigenvalues[0])
+            scale = block_strength / positive_max
+            if scale * negative_min < -0.85:
+                scale = -0.85 / negative_min
+            correlation *= scale
+
+        sqrt_d = np.sqrt(d[indices])
+        block = (sqrt_d[:, None] * correlation) * sqrt_d[None, :]
+        blocks.append(sparse.csr_matrix(0.5 * (block + block.T)))
+
+    residual = sparse.block_diag(blocks, format="csr", dtype=np.float64)
     return RiskParityProblem(
         cov=LowRankCovariance(d=d, U=U, E=residual),
         b=np.full(n, 1.0 / n, dtype=np.float64),
-        name=f"sparse_block_n{n}_k{k}_rho{block_strength:.2f}",
+        name=f"sparse_block_{mode}_n{n}_k{k}_s{block_strength:.2f}",
     )
 
 
@@ -232,26 +265,48 @@ def make_pca_truncated(
     n: int,
     k_approx: int,
     k_true: Optional[int] = None,
-    tail_decay: float = 1.5,
+    k_pervasive: int = 5,
+    tail_ratio: float = 0.4,
+    tail_decay: float = 1.3,
     seed: int = 42,
 ) -> RiskParityProblem:
-    """Generate a PSD PCA truncation with an exact dense residual tail."""
+    """Generate pervasive leading modes and a dimension-bounded PCA tail.
+
+    The leading ``k_pervasive`` eigenvalues scale with n. Later eigenvalues are
+    bounded by ``tail_ratio * median(d)`` and decay as a power law, keeping the
+    residual spectrum stable as the number of assets grows when the pervasive
+    modes are retained in ``U``.
+    """
     if n <= 0:
         raise ValueError("n must be positive.")
     if k_true is None:
-        k_true = min(n, max(k_approx + 15, int(0.4 * n)))
+        k_true = min(n, max(k_approx + 15, 30))
     if not 0 <= k_approx <= k_true <= n:
         raise ValueError("Require 0 <= k_approx <= k_true <= n.")
-    if tail_decay <= 0:
-        raise ValueError("tail_decay must be positive.")
+    if k_pervasive < 0:
+        raise ValueError("k_pervasive must be non-negative.")
+    if not np.isfinite(tail_ratio) or tail_ratio < 0.0:
+        raise ValueError("tail_ratio must be finite and non-negative.")
+    if not np.isfinite(tail_decay) or tail_decay <= 0.0:
+        raise ValueError("tail_decay must be finite and positive.")
 
     rng = np.random.default_rng(seed)
     d = rng.uniform(0.02, 0.06, size=n)
-    basis, _ = np.linalg.qr(
-        rng.standard_normal(size=(n, k_true)), mode="reduced"
-    )
-    eigenvalues = 0.5 * np.arange(1, k_true + 1, dtype=np.float64) ** (-tail_decay)
-    factors_all = basis * np.sqrt(eigenvalues * n)[None, :]
+    k_pervasive = min(k_pervasive, k_true)
+    basis, _ = np.linalg.qr(rng.standard_normal(size=(n, k_true)), mode="reduced")
+    eigenvalues = np.empty(k_true, dtype=np.float64)
+    for index in range(k_true):
+        rank = index + 1
+        if rank <= k_pervasive:
+            eigenvalues[index] = 0.04 * n * rank ** (-1.1)
+        else:
+            tail_rank = rank - k_pervasive
+            eigenvalues[index] = (
+                tail_ratio
+                * float(np.median(d))
+                * tail_rank ** (-tail_decay)
+            )
+    factors_all = basis * np.sqrt(eigenvalues)[None, :]
     U = factors_all[:, :k_approx].copy()
     tail = factors_all[:, k_approx:]
     residual = tail @ tail.T if tail.shape[1] else None

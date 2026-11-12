@@ -1,4 +1,4 @@
-"""Objective, derivatives, and accuracy metrics for risk-parity problems."""
+"""Objective, derivatives, and spectral accuracy metrics for risk parity."""
 
 from __future__ import annotations
 
@@ -6,7 +6,8 @@ from dataclasses import dataclass
 from typing import Optional
 
 import numpy as np
-from scipy import sparse
+from scipy import linalg, sparse
+from scipy.sparse import linalg as sparse_linalg
 
 from .problem import RiskParityProblem
 
@@ -19,9 +20,23 @@ class SolutionMetrics:
     grad_norm_2: float
     grad_norm_inf: float
     rel_grad_norm: float
+    barrier_grad_norm: float
     rc_max_err: float
+    rc_rel_max_err: float
     rc_l1_err: float
     min_x: float
+
+
+@dataclass(frozen=True)
+class SpectralBoundResult:
+    """Exact and bounded spectra of the preconditioned Hessian."""
+
+    mu_min: float
+    mu_max: float
+    rho_lambda: float
+    kappa_exact: float
+    kappa_tight_bound: float
+    kappa_norm_bound: float
 
 
 def _positive_x(x: np.ndarray, n: int) -> np.ndarray:
@@ -42,9 +57,7 @@ def objective(
     values = np.asarray(x, dtype=np.float64)
     if values.shape != (prob.n,):
         raise ValueError(f"x must have shape ({prob.n},), got {values.shape}.")
-    if np.any(values <= 0.0):
-        return float("inf")
-    if np.any(~np.isfinite(values)):
+    if np.any(values <= 0.0) or np.any(~np.isfinite(values)):
         return float("inf")
     product = prob.cov.matvec(values) if sigma_x is None else np.asarray(sigma_x)
     if product.shape != (prob.n,):
@@ -72,11 +85,24 @@ def weights_from_x(x: np.ndarray) -> np.ndarray:
         raise ValueError("x must be a non-empty one-dimensional array.")
     if np.any(~np.isfinite(values)) or np.any(values <= 0.0):
         raise ValueError("x must contain finite, strictly positive values.")
-    return values / np.sum(values)
+    total = float(np.sum(values))
+    if not np.isfinite(total) or total <= 0.0:
+        raise ValueError("sum(x) must be finite and positive.")
+    return values / total
+
+
+def x_from_weights(prob: RiskParityProblem, w: np.ndarray) -> np.ndarray:
+    """Map positive simplex weights to Spinu coordinates with unit variance."""
+    weights = _positive_x(w, prob.n)
+    weights = weights / np.sum(weights)
+    quadratic = float(np.dot(weights, prob.cov.matvec(weights)))
+    if not np.isfinite(quadratic) or quadratic <= 0.0:
+        raise ValueError("portfolio variance must be finite and positive.")
+    return weights / np.sqrt(quadratic)
 
 
 def risk_contributions(prob: RiskParityProblem, w: np.ndarray) -> np.ndarray:
-    """Compute relative risk contributions ``w_i*(Sigma*w)_i/(w.T*Sigma*w)``."""
+    """Compute relative contributions ``w_i*(Sigma*w)_i/(w.T*Sigma*w)``."""
     weights = _positive_x(w, prob.n)
     sigma_w = prob.cov.matvec(weights)
     total_variance = float(np.dot(weights, sigma_w))
@@ -86,22 +112,29 @@ def risk_contributions(prob: RiskParityProblem, w: np.ndarray) -> np.ndarray:
 
 
 def evaluate_solution(prob: RiskParityProblem, x: np.ndarray) -> SolutionMetrics:
-    """Compute objective, gradient norms, and risk-contribution errors."""
+    """Compute gradient, barrier-scaled, and risk-contribution residual metrics."""
     values = _positive_x(x, prob.n)
     sigma_x = prob.cov.matvec(values)
     value = objective(prob, values, sigma_x=sigma_x)
-    grad = gradient(prob, values, sigma_x=sigma_x)
+    grad = sigma_x - prob.b / values
     grad_norm_2 = float(np.linalg.norm(grad, ord=2))
     grad_norm_inf = float(np.linalg.norm(grad, ord=np.inf))
-    denominator = max(1.0, float(np.linalg.norm(prob.b / values, ord=2)))
+    gradient_scale = max(1.0, float(np.linalg.norm(prob.b / values, ord=2)))
+    complementarity_residual = values * sigma_x - prob.b
+    barrier_norm = float(
+        np.linalg.norm(complementarity_residual / np.sqrt(prob.b), ord=2)
+    )
+
     contributions = risk_contributions(prob, weights_from_x(values))
     difference = np.abs(contributions - prob.b)
     return SolutionMetrics(
         objective=value,
         grad_norm_2=grad_norm_2,
         grad_norm_inf=grad_norm_inf,
-        rel_grad_norm=grad_norm_2 / denominator,
+        rel_grad_norm=grad_norm_2 / gradient_scale,
+        barrier_grad_norm=barrier_norm,
         rc_max_err=float(np.max(difference)),
+        rc_rel_max_err=float(np.max(difference / prob.b)),
         rc_l1_err=float(np.sum(difference)),
         min_x=float(np.min(values)),
     )
@@ -119,50 +152,189 @@ def initial_guess(prob: RiskParityProblem) -> np.ndarray:
     return x0 / np.sqrt(quadratic)
 
 
+def _condition_number(eigenvalues: np.ndarray) -> float:
+    if eigenvalues[0] <= 0.0:
+        return float("inf")
+    return float(eigenvalues[-1] / eigenvalues[0])
+
+
+def spectral_bound_analysis(
+    prob: RiskParityProblem,
+    x: np.ndarray,
+    method: str = "auto",
+) -> SpectralBoundResult:
+    """Analyze preconditioned Hessian spectra and one-sided Rayleigh bounds.
+
+    For ``M = Lambda + U U.T`` and ``H = M + E``, let ``mu_min`` and
+    ``mu_max`` be the extreme eigenvalues of
+    ``Lambda^-1/2 E Lambda^-1/2``. Since ``M >= Lambda``, the eigenvalues of
+    ``M^-1/2 H M^-1/2`` lie between
+    ``1 + min(0, mu_min)`` and ``1 + max(0, mu_max)``. ``method="lanczos"``
+    uses matrix-free extremal eigenvalue calculations; ``"auto"`` selects it
+    above 400 assets.
+    """
+    values = _positive_x(x, prob.n)
+    if method not in {"auto", "dense", "lanczos"}:
+        raise ValueError("method must be 'auto', 'dense', or 'lanczos'.")
+    if prob.cov.E is None:
+        return SpectralBoundResult(0.0, 0.0, 0.0, 1.0, 1.0, 1.0)
+
+    n = prob.n
+    use_dense = method == "dense" or (method == "auto" and n <= 400)
+    if method == "lanczos" and n <= 2:
+        use_dense = True
+
+    diagonal = prob.cov.d + prob.b / (values * values)
+    inv_sqrt_diagonal = 1.0 / np.sqrt(diagonal)
+    residual_operator = prob.cov.E
+
+    if use_dense:
+        residual = (
+            residual_operator.toarray()
+            if sparse.issparse(residual_operator)
+            else np.asarray(residual_operator)
+        )
+        scaled_residual = (
+            inv_sqrt_diagonal[:, None]
+            * residual
+            * inv_sqrt_diagonal[None, :]
+        )
+        scaled_residual = 0.5 * (scaled_residual + scaled_residual.T)
+        residual_eigenvalues = linalg.eigvalsh(scaled_residual)
+        mu_min = float(residual_eigenvalues[0])
+        mu_max = float(residual_eigenvalues[-1])
+
+        preconditioner = np.diag(diagonal)
+        if prob.k:
+            preconditioner += prob.cov.U @ prob.cov.U.T
+        cholesky = linalg.cholesky(preconditioner, lower=True)
+        hessian = preconditioner + residual
+        left_solved = linalg.solve_triangular(cholesky, hessian, lower=True)
+        preconditioned = linalg.solve_triangular(
+            cholesky, left_solved.T, lower=True
+        )
+        preconditioned = 0.5 * (preconditioned + preconditioned.T)
+        hessian_eigenvalues = linalg.eigvalsh(preconditioned)
+        kappa_exact = _condition_number(hessian_eigenvalues)
+    else:
+        def scaled_residual_matvec(vector: np.ndarray) -> np.ndarray:
+            return inv_sqrt_diagonal * (
+                residual_operator @ (inv_sqrt_diagonal * vector)
+            )
+
+        scaled_operator = sparse_linalg.LinearOperator(
+            (n, n), matvec=scaled_residual_matvec, dtype=np.float64
+        )
+        mu_max = float(
+            sparse_linalg.eigsh(
+                scaled_operator,
+                k=1,
+                which="LA",
+                return_eigenvectors=False,
+                v0=np.full(n, 1.0 / np.sqrt(n)),
+            )[0]
+        )
+        mu_min = float(
+            sparse_linalg.eigsh(
+                scaled_operator,
+                k=1,
+                which="SA",
+                return_eigenvectors=False,
+                v0=np.arange(1, n + 1, dtype=np.float64) / np.linalg.norm(
+                    np.arange(1, n + 1, dtype=np.float64)
+                ),
+            )[0]
+        )
+
+        factors = prob.cov.U
+        inverse_diagonal = 1.0 / diagonal
+        if prob.k:
+            small_matrix = np.eye(prob.k) + factors.T @ (
+                inverse_diagonal[:, None] * factors
+            )
+            small_cholesky = linalg.cho_factor(small_matrix, lower=True)
+
+            def solve_preconditioner(vector: np.ndarray) -> np.ndarray:
+                scaled = inverse_diagonal * vector
+                correction = linalg.cho_solve(
+                    small_cholesky, factors.T @ scaled
+                )
+                return scaled - inverse_diagonal * (factors @ correction)
+        else:
+
+            def solve_preconditioner(vector: np.ndarray) -> np.ndarray:
+                return inverse_diagonal * vector
+
+        def hessian_matvec(vector: np.ndarray) -> np.ndarray:
+            result = diagonal * vector
+            if prob.k:
+                result += factors @ (factors.T @ vector)
+            result += residual_operator @ vector
+            return result
+
+        def preconditioner_matvec(vector: np.ndarray) -> np.ndarray:
+            result = diagonal * vector
+            if prob.k:
+                result += factors @ (factors.T @ vector)
+            return result
+
+        hessian_operator = sparse_linalg.LinearOperator(
+            (n, n), matvec=hessian_matvec, dtype=np.float64
+        )
+        preconditioner_operator = sparse_linalg.LinearOperator(
+            (n, n), matvec=preconditioner_matvec, dtype=np.float64
+        )
+        inverse_preconditioner_operator = sparse_linalg.LinearOperator(
+            (n, n), matvec=solve_preconditioner, dtype=np.float64
+        )
+        largest = sparse_linalg.eigsh(
+            hessian_operator,
+            k=1,
+            M=preconditioner_operator,
+            Minv=inverse_preconditioner_operator,
+            which="LA",
+            return_eigenvectors=False,
+        )
+        smallest = sparse_linalg.eigsh(
+            hessian_operator,
+            k=1,
+            M=preconditioner_operator,
+            Minv=inverse_preconditioner_operator,
+            which="SA",
+            return_eigenvectors=False,
+        )
+        generalized_eigenvalues = np.array([smallest[0], largest[0]])
+        kappa_exact = _condition_number(generalized_eigenvalues)
+
+    rho = max(abs(mu_min), abs(mu_max))
+    if mu_min <= -1.0:
+        tight_bound = float("inf")
+    else:
+        tight_bound = (1.0 + max(0.0, mu_max)) / (
+            1.0 + min(0.0, mu_min)
+        )
+
+    if mu_min >= 0.0:
+        norm_bound = 1.0 + rho
+    elif rho < 1.0:
+        norm_bound = (1.0 + rho) / (1.0 - rho)
+    else:
+        norm_bound = float("inf")
+
+    return SpectralBoundResult(
+        mu_min=mu_min,
+        mu_max=mu_max,
+        rho_lambda=rho,
+        kappa_exact=kappa_exact,
+        kappa_tight_bound=tight_bound,
+        kappa_norm_bound=norm_bound,
+    )
+
+
 def spectral_bound_rho(
     prob: RiskParityProblem,
     x: np.ndarray,
 ) -> tuple[float, float, float]:
-    """Return residual spectral radius, exact preconditioned condition, and bound.
-
-    The residual radius is ``||Lambda^-1/2 E Lambda^-1/2||_2``, where
-    ``Lambda = diag(d + b/x**2)``. The exact condition number and bound are
-    intended for small and medium problem sizes because they use dense spectra.
-    """
-    values = _positive_x(x, prob.n)
-    if prob.cov.E is None:
-        return (0.0, 1.0, 1.0)
-
-    diagonal = prob.cov.d + prob.b / (values * values)
-    inv_sqrt = 1.0 / np.sqrt(diagonal)
-    residual = (
-        prob.cov.E.toarray()
-        if sparse.issparse(prob.cov.E)
-        else np.asarray(prob.cov.E)
-    )
-    scaled = (inv_sqrt[:, None] * residual) * inv_sqrt[None, :]
-    scaled = 0.5 * (scaled + scaled.T)
-    residual_eigenvalues = np.linalg.eigvalsh(scaled)
-    rho = float(np.max(np.abs(residual_eigenvalues)))
-
-    preconditioner = np.diag(diagonal)
-    if prob.cov.k:
-        preconditioner += prob.cov.U @ prob.cov.U.T
-    cholesky = np.linalg.cholesky(preconditioner)
-    hessian = preconditioner + residual
-    left_solved = np.linalg.solve(cholesky, hessian)
-    preconditioned = np.linalg.solve(cholesky, left_solved.T)
-    preconditioned = 0.5 * (preconditioned + preconditioned.T)
-    eigenvalues = np.linalg.eigvalsh(preconditioned)
-    if eigenvalues[0] <= 0.0:
-        condition = float("inf")
-    else:
-        condition = float(eigenvalues[-1] / eigenvalues[0])
-
-    if residual_eigenvalues[0] >= -1e-12:
-        bound = 1.0 + rho
-    elif rho < 1.0:
-        bound = (1.0 + rho) / (1.0 - rho)
-    else:
-        bound = float("inf")
-    return rho, condition, bound
+    """Backward-compatible tuple wrapper for the original spectral metric."""
+    result = spectral_bound_analysis(prob, x)
+    return result.rho_lambda, result.kappa_exact, result.kappa_norm_bound

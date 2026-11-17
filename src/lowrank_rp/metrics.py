@@ -125,7 +125,7 @@ def evaluate_solution(prob: RiskParityProblem, x: np.ndarray) -> SolutionMetrics
         np.linalg.norm(complementarity_residual / np.sqrt(prob.b), ord=2)
     )
 
-    contributions = risk_contributions(prob, weights_from_x(values))
+    contributions = risk_contributions(prob, values)
     difference = np.abs(contributions - prob.b)
     return SolutionMetrics(
         objective=value,

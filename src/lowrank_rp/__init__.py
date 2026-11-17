@@ -21,12 +21,24 @@ from .metrics import (
     weights_from_x,
     x_from_weights,
 )
+from .solvers import (
+    HAS_NUMBA,
+    SolverResult,
+    solve_dense_newton,
+    solve_factor_ccd,
+    solve_hybrid_pcg,
+    solve_woodbury_newton,
+    solve_woodbury_pcg,
+    warmup_numba,
+)
 
 __all__ = [
     "LowRankCovariance",
     "RiskParityProblem",
     "SolutionMetrics",
     "SpectralBoundResult",
+    "SolverResult",
+    "HAS_NUMBA",
     "make_exact_low_rank",
     "make_sparse_block_perturbed",
     "make_pca_truncated",
@@ -40,4 +52,10 @@ __all__ = [
     "spectral_bound_analysis",
     "spectral_bound_rho",
     "initial_guess",
+    "solve_dense_newton",
+    "solve_woodbury_newton",
+    "solve_woodbury_pcg",
+    "solve_factor_ccd",
+    "solve_hybrid_pcg",
+    "warmup_numba",
 ]

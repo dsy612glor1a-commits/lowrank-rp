@@ -1,7 +1,10 @@
+import warnings
+
 import numpy as np
 import pytest
 
 from lowrank_rp import (
+    RiskParityProblem,
     make_exact_low_rank,
     make_ill_conditioned,
     make_pca_truncated,
@@ -19,7 +22,7 @@ from lowrank_rp.solvers import make_woodbury_solver
 @pytest.mark.parametrize("rank", [0, 6])
 def test_exact_low_rank_solver_parity(budget_mode, rank):
     problem = make_exact_low_rank(n=90, k=rank, seed=17, budget_mode=budget_mode)
-    tol = 1e-11
+    tol = 1e-13
     reference = solve_dense_newton(problem, tol=tol)
     results = [
         solve_woodbury_newton(problem, method="cholesky", tol=tol),
@@ -31,8 +34,9 @@ def test_exact_low_rank_solver_parity(budget_mode, rank):
 
     for result in [reference, *results]:
         assert result.converged, f"{result.solver_name} did not converge"
-        assert result.metrics.rc_max_err < 1e-11
-        assert np.allclose(result.w, reference.w, rtol=1e-10, atol=1e-11)
+        assert result.metrics.barrier_grad_norm <= tol * 1.05
+        assert result.metrics.rc_max_err < 1e-13
+        assert np.allclose(result.w, reference.w, rtol=1e-12, atol=1e-13)
     assert all(count == 1 for count in results[2].pcg_iters_history)
 
 
@@ -56,19 +60,19 @@ def test_perturbed_covariance_solver_parity(problem):
     with pytest.raises(ValueError, match="Exact Woodbury Newton"):
         solve_woodbury_newton(problem)
 
-    tol = 1e-11
+    tol = 1e-12
     reference = solve_dense_newton(problem, tol=tol)
     ew = solve_woodbury_pcg(problem, forcing="eisenstat_walker", tol=tol)
     fixed = solve_woodbury_pcg(
-        problem, forcing="fixed", fixed_pcg_tol=1e-11, tol=tol
+        problem, forcing="fixed", fixed_pcg_tol=1e-12, tol=tol
     )
-    ccd = solve_factor_ccd(problem, tol=tol, max_sweeps=5000)
+    ccd = solve_factor_ccd(problem, tol=tol, max_sweeps=6000)
     hybrid = solve_hybrid_pcg(problem, ccd_sweeps=5, tol=tol)
 
     for result in (reference, ew, fixed, ccd, hybrid):
         assert result.converged, f"{result.solver_name} did not converge"
-        assert result.metrics.rc_max_err < 1e-11
-        assert np.allclose(result.w, reference.w, rtol=1e-10, atol=1e-11)
+        assert result.metrics.barrier_grad_norm <= tol * 1.05
+        assert np.allclose(result.w, reference.w, rtol=1e-11, atol=1e-12)
     assert ew.pcg_iters_total < fixed.pcg_iters_total
 
 
@@ -93,12 +97,27 @@ def test_pcg_iteration_count_is_dimension_stable():
     assert average_iterations[1] <= 1.25 * average_iterations[0] + 1.0
 
 
-def test_qr_svd_is_stable_under_extreme_collinearity():
+def test_pcg_dual_norm_under_extreme_risk_budget_dispersion():
+    base = make_sparse_block_perturbed(
+        n=80, k=5, n_blocks=8, block_strength=0.6, seed=33
+    )
+    budget = np.geomspace(1.0, 1e-6, num=80)
+    problem = RiskParityProblem(
+        cov=base.cov, b=budget, name="perturbed_extreme_budget"
+    )
+    result = solve_woodbury_pcg(
+        problem, precond_method="qr_svd", tol=1e-11
+    )
+    assert result.converged
+    assert result.metrics.rc_rel_max_err < 1e-9
+
+
+def test_qr_svd_is_stable_and_safe_from_overflow():
     problem = make_ill_conditioned(
         n=80, k=6, cond_u=1e8, budget_ratio=1e6, seed=44
     )
     result = solve_woodbury_newton(
-        problem, method="qr_svd", tol=1e-10, max_iter=120
+        problem, method="qr_svd", tol=1e-11, max_iter=120
     )
     assert result.converged
     assert result.metrics.rc_rel_max_err < 1e-9
@@ -109,13 +128,15 @@ def test_qr_svd_is_stable_under_extreme_collinearity():
     basis, _ = np.linalg.qr(
         rng.standard_normal((n, rank)), mode="reduced"
     )
-    singular_values = np.array([1e9, 1e6, 1e3, 1.0])
+    singular_values = np.array([1e200, 1e9, 1e3, 1.0])
     factors = basis * singular_values[None, :]
     rhs = basis[:, 3].copy()
     expected = 0.5 * basis[:, 3]
-    solution = make_woodbury_solver(
-        diagonal, factors, method="qr_svd"
-    )(rhs)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        solution = make_woodbury_solver(
+            diagonal, factors, method="qr_svd"
+        )(rhs)
     relative_error = np.linalg.norm(solution - expected) / np.linalg.norm(expected)
     assert relative_error < 1e-14
 

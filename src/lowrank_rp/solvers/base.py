@@ -26,6 +26,23 @@ class SolverResult:
     pcg_iters_history: list[int] = field(default_factory=list)
 
 
+def _log1p_minus_delta(delta: np.ndarray) -> np.ndarray:
+    """Evaluate ``log1p(delta) - delta`` accurately near zero."""
+    result = np.empty_like(delta)
+    small = np.abs(delta) < 1e-4
+    if np.any(small):
+        z = delta[small]
+        z2 = z * z
+        result[small] = z2 * (
+            -0.5 + z * (1.0 / 3.0 + z * (-0.25 + z * (0.2 - z / 6.0)))
+        )
+    large = ~small
+    if np.any(large):
+        z = delta[large]
+        result[large] = np.log1p(z) - z
+    return result
+
+
 def barrier_residual_norm(
     prob: RiskParityProblem,
     x: np.ndarray,
@@ -82,18 +99,12 @@ def positivity_armijo_linesearch(
     else:
         alpha = 1.0
 
-    quadratic_dxdx = float(np.dot(dx, sigma_dx))
+    quadratic_dxdx = max(0.0, float(np.dot(dx, sigma_dx)))
     for _ in range(max_ls):
         candidate = x + alpha * dx
         if np.all(candidate > 0.0):
             relative_step = alpha * dx / x
-            log_remainder = np.log1p(relative_step) - relative_step
-            small_step = np.abs(relative_step) < 1e-4
-            if np.any(small_step):
-                z = relative_step[small_step]
-                log_remainder[small_step] = (
-                    -0.5 * z**2 + z**3 / 3.0 - z**4 / 4.0 + z**5 / 5.0
-                )
+            log_remainder = _log1p_minus_delta(relative_step)
             value_change = (
                 alpha * slope
                 + 0.5 * alpha * alpha * quadratic_dxdx

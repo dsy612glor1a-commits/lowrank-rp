@@ -46,8 +46,8 @@ def _positive_coordinate_root(a: float, c: float, budget: float) -> float:
 def _ccd_sweep_lowrank(
     x: np.ndarray,
     z: np.ndarray,
-    d: np.ndarray,
     U: np.ndarray,
+    u_norm_sq: np.ndarray,
     diagonal: np.ndarray,
     budget: np.ndarray,
 ) -> None:
@@ -57,8 +57,7 @@ def _ccd_sweep_lowrank(
         factor_product = 0.0
         for j in range(rank):
             factor_product += U[i, j] * z[j]
-        marginal = d[i] * x[i] + factor_product
-        coefficient = marginal - diagonal[i] * x[i]
+        coefficient = factor_product - u_norm_sq[i] * x[i]
         new_value = _positive_coordinate_root(
             diagonal[i], coefficient, budget[i]
         )
@@ -72,8 +71,8 @@ def _ccd_sweep_lowrank(
 def _ccd_sweep_csr(
     x: np.ndarray,
     z: np.ndarray,
-    d: np.ndarray,
     U: np.ndarray,
+    u_e_diagonal: np.ndarray,
     e_data: np.ndarray,
     e_indices: np.ndarray,
     e_indptr: np.ndarray,
@@ -90,8 +89,7 @@ def _ccd_sweep_csr(
         for p in range(e_indptr[i], e_indptr[i + 1]):
             residual_product += e_data[p] * x[e_indices[p]]
 
-        marginal = d[i] * x[i] + factor_product + residual_product
-        coefficient = marginal - diagonal[i] * x[i]
+        coefficient = factor_product + residual_product - u_e_diagonal[i] * x[i]
         new_value = _positive_coordinate_root(
             diagonal[i], coefficient, budget[i]
         )
@@ -105,8 +103,8 @@ def _ccd_sweep_csr(
 def _ccd_sweep_dense_e(
     x: np.ndarray,
     z: np.ndarray,
-    d: np.ndarray,
     U: np.ndarray,
+    u_e_diagonal: np.ndarray,
     residual: np.ndarray,
     diagonal: np.ndarray,
     budget: np.ndarray,
@@ -121,8 +119,7 @@ def _ccd_sweep_dense_e(
         for j in range(n):
             residual_product += residual[i, j] * x[j]
 
-        marginal = d[i] * x[i] + factor_product + residual_product
-        coefficient = marginal - diagonal[i] * x[i]
+        coefficient = factor_product + residual_product - u_e_diagonal[i] * x[i]
         new_value = _positive_coordinate_root(
             diagonal[i], coefficient, budget[i]
         )
@@ -142,18 +139,21 @@ def warmup_numba() -> None:
         return
     x = np.ones(2, dtype=np.float64)
     z = np.ones(1, dtype=np.float64)
-    d = np.ones(2, dtype=np.float64)
     factors = np.ones((2, 1), dtype=np.float64)
+    factor_diagonal = np.ones(2, dtype=np.float64)
+    u_e_diagonal = np.ones(2, dtype=np.float64)
     diagonal = np.full(2, 2.0, dtype=np.float64)
     budget = np.full(2, 0.5, dtype=np.float64)
 
-    _ccd_sweep_lowrank(x.copy(), z.copy(), d, factors, diagonal, budget)
+    _ccd_sweep_lowrank(
+        x.copy(), z.copy(), factors, factor_diagonal, diagonal, budget
+    )
     empty_csr = sparse.csr_matrix((2, 2), dtype=np.float64)
     _ccd_sweep_csr(
         x.copy(),
         z.copy(),
-        d,
         factors,
+        u_e_diagonal,
         empty_csr.data.astype(np.float64),
         empty_csr.indices.astype(np.int32),
         empty_csr.indptr.astype(np.int32),
@@ -161,7 +161,13 @@ def warmup_numba() -> None:
         budget,
     )
     _ccd_sweep_dense_e(
-        x.copy(), z.copy(), d, factors, np.zeros((2, 2)), diagonal, budget
+        x.copy(),
+        z.copy(),
+        factors,
+        u_e_diagonal,
+        np.zeros((2, 2)),
+        diagonal,
+        budget,
     )
     _JIT_WARMED = True
 
@@ -182,6 +188,14 @@ def solve_factor_ccd(
     factors = np.ascontiguousarray(prob.cov.U, dtype=np.float64)
     residual = prob.cov.E
     diagonal = np.ascontiguousarray(prob.cov.diag(), dtype=np.float64)
+    factor_diagonal = np.einsum("ij,ij->i", factors, factors)
+    if residual is None:
+        u_e_diagonal = factor_diagonal
+    elif sparse.issparse(residual):
+        u_e_diagonal = factor_diagonal + residual.diagonal()
+    else:
+        u_e_diagonal = factor_diagonal + np.diag(residual)
+    u_e_diagonal = np.ascontiguousarray(u_e_diagonal, dtype=np.float64)
     budget = np.ascontiguousarray(prob.b, dtype=np.float64)
     x = (
         initial_guess(prob)
@@ -201,11 +215,18 @@ def solve_factor_ccd(
     elif residual is not None:
         residual_dense = np.ascontiguousarray(residual, dtype=np.float64)
 
-    sigma_x = prob.cov.matvec(x)
+    def refresh_sigma_x() -> np.ndarray:
+        if prob.k:
+            np.matmul(factors.T, x, out=z)
+        sigma = d * x
+        if prob.k:
+            sigma += factors @ z
+        if residual is not None:
+            sigma += residual @ x
+        return sigma
+
+    sigma_x = refresh_sigma_x()
     history = [barrier_residual_norm(prob, x, sigma_x)]
-    if history[-1] <= tol:
-        sigma_x = prob.cov.matvec(x)
-        history[-1] = barrier_residual_norm(prob, x, sigma_x)
     if solver_converged(prob, x, sigma_x, tol):
         return build_result(
             "factor_ccd",
@@ -224,13 +245,15 @@ def solve_factor_ccd(
         sweeps = min(check_every, max_sweeps - sweeps_done)
         for _ in range(sweeps):
             if residual is None:
-                _ccd_sweep_lowrank(x, z, d, factors, diagonal, budget)
+                _ccd_sweep_lowrank(
+                    x, z, factors, factor_diagonal, diagonal, budget
+                )
             elif is_csr:
                 _ccd_sweep_csr(
                     x,
                     z,
-                    d,
                     factors,
+                    u_e_diagonal,
                     e_data,
                     e_indices,
                     e_indptr,
@@ -239,10 +262,16 @@ def solve_factor_ccd(
                 )
             else:
                 _ccd_sweep_dense_e(
-                    x, z, d, factors, residual_dense, diagonal, budget
+                    x,
+                    z,
+                    factors,
+                    u_e_diagonal,
+                    residual_dense,
+                    diagonal,
+                    budget,
                 )
         sweeps_done += sweeps
-        sigma_x = prob.cov.matvec(x)
+        sigma_x = refresh_sigma_x()
         history.append(barrier_residual_norm(prob, x, sigma_x))
         if solver_converged(prob, x, sigma_x, tol):
             converged = True

@@ -21,10 +21,26 @@ from .base import (
 WoodburyMethod = Literal["cholesky", "qr_svd"]
 
 
+def _safe_inv_one_plus_sq(singular_values: np.ndarray) -> np.ndarray:
+    """Compute ``1 / (1 + s**2)`` without overflowing for large s."""
+    result = np.empty_like(singular_values)
+    large = singular_values > 1.0
+    if np.any(large):
+        inverse = 1.0 / singular_values[large]
+        inverse_squared = inverse * inverse
+        result[large] = inverse_squared / (1.0 + inverse_squared)
+    small = ~large
+    if np.any(small):
+        values = singular_values[small]
+        result[small] = 1.0 / (1.0 + values * values)
+    return result
+
+
 def make_woodbury_solver(
     lam: np.ndarray,
     U: np.ndarray,
     method: WoodburyMethod = "cholesky",
+    fallback_to_qr: bool = False,
 ) -> Callable[[np.ndarray], np.ndarray]:
     """Factor ``diag(lam) + U U.T`` once and return its solve operation."""
     diagonal = np.asarray(lam, dtype=np.float64)
@@ -49,9 +65,17 @@ def make_woodbury_solver(
     if method == "cholesky":
         inverse_diagonal_factors = inverse_diagonal[:, None] * factors
         capacitance = np.eye(rank) + factors.T @ inverse_diagonal_factors
-        factor = linalg.cho_factor(
-            capacitance, lower=True, check_finite=False
-        )
+        capacitance = 0.5 * (capacitance + capacitance.T)
+        try:
+            factor = linalg.cho_factor(
+                capacitance, lower=True, check_finite=False
+            )
+        except linalg.LinAlgError:
+            if fallback_to_qr:
+                return make_woodbury_solver(
+                    diagonal, factors, method="qr_svd", fallback_to_qr=False
+                )
+            raise
 
         def solve_cholesky(rhs: np.ndarray) -> np.ndarray:
             scaled_rhs = inverse_diagonal * rhs
@@ -69,7 +93,7 @@ def make_woodbury_solver(
         r, full_matrices=False, check_finite=False
     )
     orthogonal_factors = q @ left
-    shrink = 1.0 / (1.0 + singular_values * singular_values)
+    shrink = _safe_inv_one_plus_sq(singular_values)
 
     def solve_qr_svd(rhs: np.ndarray) -> np.ndarray:
         scaled_rhs = inverse_sqrt_diagonal * rhs

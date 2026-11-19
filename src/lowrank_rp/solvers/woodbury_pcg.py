@@ -23,6 +23,7 @@ ForcingSchedule = Literal["eisenstat_walker", "fixed"]
 
 def _pcg_newton_step(
     lam: np.ndarray,
+    inv_lam: np.ndarray,
     U: np.ndarray,
     E,
     rhs: np.ndarray,
@@ -30,7 +31,7 @@ def _pcg_newton_step(
     rel_tol: float,
     max_pcg_iter: int,
 ) -> tuple[np.ndarray, int]:
-    """Solve ``(diag(lam) + U U.T + E) dx = rhs`` with PCG."""
+    """PCG solve with stopping in the preconditioned dual norm."""
     if not 0.0 < rel_tol < 1.0:
         raise ValueError("rel_tol must be between zero and one.")
     if max_pcg_iter <= 0:
@@ -41,6 +42,12 @@ def _pcg_newton_step(
     if E is None:
         return solve_preconditioner(rhs), 1
 
+    preconditioned_rhs = solve_preconditioner(rhs)
+    rz = float(np.dot(rhs, preconditioned_rhs))
+    if not np.isfinite(rz) or rz <= 0.0:
+        raise np.linalg.LinAlgError("PCG preconditioner is not positive definite.")
+    target_rz = rel_tol * rel_tol * rz
+
     def hessian_matvec(vector: np.ndarray) -> np.ndarray:
         result = lam * vector
         if U.shape[1]:
@@ -50,32 +57,31 @@ def _pcg_newton_step(
 
     solution = np.zeros_like(rhs)
     residual = rhs.copy()
-    preconditioned = solve_preconditioner(residual)
-    direction = preconditioned.copy()
-    residual_preconditioned = float(np.dot(residual, preconditioned))
-    if residual_preconditioned <= 0.0:
-        raise np.linalg.LinAlgError("PCG preconditioner is not positive definite.")
-    target = rel_tol * rhs_norm
+    direction = preconditioned_rhs.copy()
 
     for iteration in range(1, max_pcg_iter + 1):
         hessian_direction = hessian_matvec(direction)
         curvature = float(np.dot(direction, hessian_direction))
         if not np.isfinite(curvature) or curvature <= 0.0:
             raise np.linalg.LinAlgError("PCG encountered non-positive curvature.")
-        alpha = residual_preconditioned / curvature
+        alpha = rz / curvature
         solution += alpha * direction
         residual -= alpha * hessian_direction
-        if float(np.linalg.norm(residual)) <= target:
+
+        if float(np.dot(residual, inv_lam * residual)) <= target_rz:
             return solution, iteration
 
         next_preconditioned = solve_preconditioner(residual)
         next_rz = float(np.dot(residual, next_preconditioned))
-        if not np.isfinite(next_rz) or next_rz <= 0.0:
+        if not np.isfinite(next_rz):
             raise np.linalg.LinAlgError("PCG lost positive definiteness.")
-        beta = next_rz / residual_preconditioned
+        if next_rz <= target_rz:
+            return solution, iteration
+        if next_rz <= 0.0:
+            raise np.linalg.LinAlgError("PCG lost positive definiteness.")
+        beta = next_rz / rz
         direction = next_preconditioned + beta * direction
-        preconditioned = next_preconditioned
-        residual_preconditioned = next_rz
+        rz = next_rz
 
     return solution, max_pcg_iter
 
@@ -132,16 +138,22 @@ def solve_woodbury_pcg(
 
         gradient = sigma_x - prob.b / x
         lam = diagonal + prob.b / (x * x)
+        inv_lam = 1.0 / lam
         solve_preconditioner = make_woodbury_solver(
-            lam, factors, method=precond_method
+            lam, factors, method=precond_method, fallback_to_qr=True
         )
         if forcing == "eisenstat_walker":
-            eta = min(eta_max, max(1e-12, 0.5 * residual_norm))
+            eta_floor = max(
+                1e-12,
+                min(0.05, 0.05 * tol / max(residual_norm, 1e-300)),
+            )
+            eta = min(eta_max, max(eta_floor, 0.5 * residual_norm))
         else:
             eta = fixed_pcg_tol
 
         direction, pcg_steps = _pcg_newton_step(
             lam=lam,
+            inv_lam=inv_lam,
             U=factors,
             E=residual_matrix,
             rhs=-gradient,

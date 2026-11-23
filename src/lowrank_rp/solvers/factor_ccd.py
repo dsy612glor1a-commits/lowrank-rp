@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import time
-from typing import Optional
+from typing import Optional, cast
 
 import numpy as np
 from scipy import sparse
@@ -189,12 +189,20 @@ def solve_factor_ccd(
     residual = prob.cov.E
     diagonal = np.ascontiguousarray(prob.cov.diag(), dtype=np.float64)
     factor_diagonal = np.einsum("ij,ij->i", factors, factors)
+    residual_sparse: Optional[sparse.csr_matrix] = None
+    residual_dense: Optional[np.ndarray] = None
     if residual is None:
         u_e_diagonal = factor_diagonal
     elif sparse.issparse(residual):
-        u_e_diagonal = factor_diagonal + residual.diagonal()
+        residual_sparse = sparse.csr_matrix(
+            cast(sparse.spmatrix, residual), dtype=np.float64
+        )
+        u_e_diagonal = factor_diagonal + residual_sparse.diagonal()
     else:
-        u_e_diagonal = factor_diagonal + np.diag(residual)
+        residual_dense = np.ascontiguousarray(
+            cast(np.ndarray, residual), dtype=np.float64
+        )
+        u_e_diagonal = factor_diagonal + np.diag(residual_dense)
     u_e_diagonal = np.ascontiguousarray(u_e_diagonal, dtype=np.float64)
     budget = np.ascontiguousarray(prob.b, dtype=np.float64)
     x = (
@@ -206,14 +214,10 @@ def solve_factor_ccd(
         raise ValueError("x0 must be finite, positive, and have shape (n,).")
     z = factors.T @ x
 
-    is_csr = sparse.issparse(residual)
-    if is_csr:
-        residual_csr = residual.tocsr()
-        e_data = np.ascontiguousarray(residual_csr.data, dtype=np.float64)
-        e_indices = np.ascontiguousarray(residual_csr.indices, dtype=np.int32)
-        e_indptr = np.ascontiguousarray(residual_csr.indptr, dtype=np.int32)
-    elif residual is not None:
-        residual_dense = np.ascontiguousarray(residual, dtype=np.float64)
+    if residual_sparse is not None:
+        e_data = np.ascontiguousarray(residual_sparse.data, dtype=np.float64)
+        e_indices = np.ascontiguousarray(residual_sparse.indices, dtype=np.int32)
+        e_indptr = np.ascontiguousarray(residual_sparse.indptr, dtype=np.int32)
 
     def refresh_sigma_x() -> np.ndarray:
         if prob.k:
@@ -221,8 +225,10 @@ def solve_factor_ccd(
         sigma = d * x
         if prob.k:
             sigma += factors @ z
-        if residual is not None:
-            sigma += residual @ x
+        if residual_sparse is not None:
+            sigma += residual_sparse @ x
+        elif residual_dense is not None:
+            sigma += residual_dense @ x
         return sigma
 
     sigma_x = refresh_sigma_x()
@@ -248,7 +254,7 @@ def solve_factor_ccd(
                 _ccd_sweep_lowrank(
                     x, z, factors, factor_diagonal, diagonal, budget
                 )
-            elif is_csr:
+            elif residual_sparse is not None:
                 _ccd_sweep_csr(
                     x,
                     z,
@@ -261,6 +267,7 @@ def solve_factor_ccd(
                     budget,
                 )
             else:
+                assert residual_dense is not None
                 _ccd_sweep_dense_e(
                     x,
                     z,

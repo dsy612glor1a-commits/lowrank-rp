@@ -31,7 +31,11 @@ def _pcg_newton_step(
     rel_tol: float,
     max_pcg_iter: int,
 ) -> tuple[np.ndarray, int]:
-    """PCG solve with stopping in the preconditioned dual norm."""
+    """Solve in the congruence-invariant preconditioner M^-1 dual norm.
+
+    The H-energy and M^-1 dual residual norms are bridged by
+    sqrt(kappa_tight); stopping uses the latter norm.
+    """
     if not 0.0 < rel_tol < 1.0:
         raise ValueError("rel_tol must be between zero and one.")
     if max_pcg_iter <= 0:

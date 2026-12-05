@@ -169,3 +169,71 @@ def test_no_residual_spectral_result_and_input_validation():
         LowRankCovariance(d=np.array([1.0, 0.0]), U=np.zeros((2, 0)))
     with pytest.raises(ValueError, match="non-negative"):
         make_sparse_block_perturbed(12, 2, n_blocks=3, block_strength=-0.1)
+
+
+def test_diagonal_congruence_invariance():
+    problem = make_sparse_block_perturbed(
+        n=50, k=4, n_blocks=5, block_strength=0.5, seed=77
+    )
+    x = initial_guess(problem) * 1.2
+    original = evaluate_solution(problem, x)
+
+    c = np.geomspace(1e-2, 1e2, num=problem.n)
+    inv_c = 1.0 / c
+    x_hat = c * x
+    d_hat = inv_c * inv_c * problem.cov.d
+    U_hat = inv_c[:, None] * problem.cov.U
+    E_hat = problem.cov.E.multiply(inv_c[:, None]).multiply(inv_c[None, :]).tocsr()
+    rescaled = RiskParityProblem(
+        cov=LowRankCovariance(d=d_hat, U=U_hat, E=E_hat),
+        b=problem.b,
+        name="rescaled_units",
+    )
+    rescaled_metrics = evaluate_solution(rescaled, x_hat)
+
+    assert np.isclose(
+        original.barrier_grad_norm,
+        rescaled_metrics.barrier_grad_norm,
+        rtol=1e-13,
+        atol=1e-14,
+    )
+    assert not np.isclose(original.grad_norm_2, rescaled_metrics.grad_norm_2, rtol=1e-2)
+
+    x_only = evaluate_solution(problem, 2.0 * x)
+    assert not np.isclose(
+        original.barrier_grad_norm, x_only.barrier_grad_norm, rtol=1e-2
+    )
+
+
+def test_theorem_3_1_exact_sharpness_attainment():
+    rng = np.random.default_rng(2026)
+    n, k = 24, 3
+    d = np.ones(n)
+    b = np.full(n, 1.0 / n)
+    x = np.ones(n)
+    diagonal = d + b / (x * x)
+    sqrt_diagonal = np.sqrt(diagonal)
+
+    Q, _ = np.linalg.qr(rng.standard_normal((n, k + 2)), mode="reduced")
+    U = sqrt_diagonal[:, None] * Q[:, :k]
+
+    mu_pos, mu_neg = 0.85, -0.40
+    residual_whitened = (
+        mu_pos * np.outer(Q[:, k], Q[:, k])
+        + mu_neg * np.outer(Q[:, k + 1], Q[:, k + 1])
+    )
+    residual = (
+        sqrt_diagonal[:, None]
+        * residual_whitened
+        * sqrt_diagonal[None, :]
+    )
+
+    problem = RiskParityProblem(
+        cov=LowRankCovariance(d=d, U=U, E=residual),
+        b=b,
+    )
+    result = spectral_bound_analysis(problem, x, method="dense")
+    expected = (1.0 + mu_pos) / (1.0 + mu_neg)
+
+    assert np.isclose(result.kappa_tight_bound, expected, rtol=1e-13)
+    assert np.isclose(result.kappa_exact, result.kappa_tight_bound, rtol=1e-13)

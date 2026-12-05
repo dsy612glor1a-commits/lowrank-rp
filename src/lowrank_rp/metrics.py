@@ -14,7 +14,12 @@ from .problem import RiskParityProblem
 
 @dataclass(frozen=True)
 class SolutionMetrics:
-    """Optimality and risk-contribution accuracy metrics for a candidate."""
+    """Diagonal-congruence-invariant barrier optimality metrics.
+
+    ``barrier_grad_norm`` is invariant under the coupled asset-unit
+    transformation ``(x, Sigma, b) -> (C*x, C^-1*Sigma*C^-1, b)`` for any
+    positive diagonal C. It is not invariant under scaling x alone.
+    """
 
     objective: float
     grad_norm_2: float
@@ -171,7 +176,9 @@ def spectral_bound_analysis(
     ``M^-1/2 H M^-1/2`` lie between
     ``1 + min(0, mu_min)`` and ``1 + max(0, mu_max)``. ``method="lanczos"``
     uses matrix-free extremal eigenvalue calculations; ``"auto"`` selects it
-    above 400 assets.
+    above 400 assets. The tight bound is attained exactly when both extremal
+    residual modes lie in ``ker(U.T Lambda^-1/2)`` for positive and negative
+    endpoints, with dimension n >= k + 2.
     """
     values = _positive_x(x, prob.n)
     if method not in {"auto", "dense", "lanczos"}:

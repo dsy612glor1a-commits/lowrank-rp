@@ -79,7 +79,12 @@ def _ccd_sweep_csr(
     diagonal: np.ndarray,
     budget: np.ndarray,
 ) -> None:
-    """One O(n*k + nnz(E)) sweep for a low-rank model with CSR residual."""
+    """Perform one sweep for a row-wise contiguous CSR residual.
+
+    CSR row i is stored at ``e_data[e_indptr[i]:e_indptr[i+1]]``, so summing
+    over n rows traverses exactly nnz(E) entries. Each update uses fresh
+    Gauss-Seidel coordinates; no mutable Ex column scatter is needed.
+    """
     n, rank = U.shape
     for i in range(n):
         factor_product = 0.0

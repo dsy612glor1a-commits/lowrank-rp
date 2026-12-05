@@ -48,7 +48,12 @@ def barrier_residual_norm(
     x: np.ndarray,
     sigma_x: np.ndarray,
 ) -> float:
-    """Return the scaled complementarity residual used to stop Newton solves."""
+    """Return the coupled-diagonal-congruence-invariant complementarity norm.
+
+    This norm is invariant under ``(x, Sigma, b) -> (C*x,
+    C^-1*Sigma*C^-1, b)`` for positive diagonal C, but not under scaling x
+    alone with Sigma fixed.
+    """
     residual = x * sigma_x - prob.b
     return float(np.linalg.norm(residual / np.sqrt(prob.b), ord=2))
 
@@ -83,7 +88,12 @@ def positivity_armijo_linesearch(
     beta: float = 0.5,
     max_ls: int = 50,
 ) -> tuple[np.ndarray, np.ndarray, float, float]:
-    """Backtrack using precomputed ``Sigma @ dx`` and preserve positivity."""
+    """Backtrack using precomputed ``Sigma @ dx`` and preserve positivity.
+
+    Near a strictly positive solution, ``dx/x`` is asymptotically zero, so
+    the initial alpha is one and is accepted immediately. The Armijo constant
+    c1 is below one half, matching unit-step acceptance conditions.
+    """
     slope = float(np.dot(g_x, dx))
     if not np.isfinite(slope) or slope >= 0.0:
         dx = -(x * x / prob.b) * g_x

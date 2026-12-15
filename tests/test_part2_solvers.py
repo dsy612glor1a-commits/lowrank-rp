@@ -1,10 +1,12 @@
 import warnings
+from decimal import Decimal, getcontext
 
 import numpy as np
 import pytest
 
 from lowrank_rp import (
     RiskParityProblem,
+    linear_system_errors,
     make_exact_low_rank,
     make_ill_conditioned,
     make_pca_truncated,
@@ -161,3 +163,35 @@ def test_theorem_b_first_order_truncation_sensitivity():
         observed_shift
     )
     assert relative_error < 0.05
+
+
+def test_qr_svd_backward_vs_forward_error_against_decimal_reference():
+    getcontext().prec = 100
+
+    lam = np.ones(2)
+    U = np.array([[3.0e10], [7.0e9]])
+    rhs = U[:, 0].copy()
+    matrix = np.eye(2) + U @ U.T
+
+    lam_d = [Decimal("1"), Decimal("1")]
+    rhs_d = [Decimal(rhs[0].item()), Decimal(rhs[1].item())]
+    U_d = [[Decimal(U[0, 0].item())], [Decimal(U[1, 0].item())]]
+    c = Decimal(1) + sum(U_d[i][0] * U_d[i][0] for i in range(2))
+    g = sum(U_d[i][0] * rhs_d[i] / lam_d[i] for i in range(2))
+    gamma = g / c
+    dx_d = [
+        (rhs_d[i] - U_d[i][0] * gamma) / lam_d[i]
+        for i in range(2)
+    ]
+    dx_ref = np.array([float(value) for value in dx_d])
+
+    dx_qr = make_woodbury_solver(lam, U, method="qr_svd")(rhs)
+    error = linear_system_errors(
+        matrix,
+        dx_qr,
+        rhs,
+        dx_ref=dx_ref,
+    )
+
+    assert error.norm_backward_err < 1e-14
+    assert error.rel_forward_err < 1e-12

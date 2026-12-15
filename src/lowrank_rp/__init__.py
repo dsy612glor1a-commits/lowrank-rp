@@ -9,11 +9,13 @@ from .problem import (
     make_sparse_block_perturbed,
 )
 from .metrics import (
+    LinearSystemErrors,
     SolutionMetrics,
     SpectralBoundResult,
     evaluate_solution,
     gradient,
     initial_guess,
+    linear_system_errors,
     objective,
     risk_contributions,
     spectral_bound_analysis,
@@ -35,6 +37,7 @@ from .solvers import (
 __all__ = [
     "LowRankCovariance",
     "RiskParityProblem",
+    "LinearSystemErrors",
     "SolutionMetrics",
     "SpectralBoundResult",
     "SolverResult",
@@ -49,6 +52,7 @@ __all__ = [
     "x_from_weights",
     "risk_contributions",
     "evaluate_solution",
+    "linear_system_errors",
     "spectral_bound_analysis",
     "spectral_bound_rho",
     "initial_guess",

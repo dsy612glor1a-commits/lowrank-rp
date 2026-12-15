@@ -45,10 +45,11 @@ def make_woodbury_solver(
     """Factor ``diag(lam) + U U.T`` once and return its solve operation.
 
     The QR-SVD method avoids explicitly forming ``I + U_tilde.T U_tilde`` and
-    therefore avoids squaring ``kappa(U_tilde)`` before decomposition. It uses
-    two-pass DGKS re-orthogonalization for the projected residual; the remaining
-    projection subtraction retains standard floating-point orthogonalization
-    error and is not described as cancellation-free.
+    therefore avoids squaring ``kappa(U_tilde)`` before decomposition while
+    retaining small normwise backward error. It does not guarantee small
+    relative forward error for every right-hand side. It uses two-pass DGKS
+    re-orthogonalization for the projected residual; the remaining projection
+    subtraction retains standard floating-point orthogonalization error.
     """
     diagonal = np.asarray(lam, dtype=np.float64)
     factors = np.asarray(U, dtype=np.float64)

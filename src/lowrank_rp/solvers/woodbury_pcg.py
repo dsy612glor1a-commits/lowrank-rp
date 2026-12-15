@@ -31,10 +31,10 @@ def _pcg_newton_step(
     rel_tol: float,
     max_pcg_iter: int,
 ) -> tuple[np.ndarray, int]:
-    """Solve in the congruence-invariant preconditioner M^-1 dual norm.
+    """Zero-initial-guess Galerkin PCG with two-stage M^-1 stopping.
 
-    The H-energy and M^-1 dual residual norms are bridged by
-    sqrt(kappa_tight); stopping uses the latter norm.
+    Precompute gamma0 = rhs.T M^-1 rhs once. Stage 1 uses the sufficient
+    r.T Lambda^-1 r bound; Stage 2 checks the exact M^-1-dual residual.
     """
     if not 0.0 < rel_tol < 1.0:
         raise ValueError("rel_tol must be between zero and one.")

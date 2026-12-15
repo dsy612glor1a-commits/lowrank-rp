@@ -88,11 +88,12 @@ def positivity_armijo_linesearch(
     beta: float = 0.5,
     max_ls: int = 50,
 ) -> tuple[np.ndarray, np.ndarray, float, float]:
-    """Backtrack using precomputed ``Sigma @ dx`` and preserve positivity.
+    """Backtrack using precomputed ``Sigma @ dx`` with cancellation-reduced terms.
 
     Near a strictly positive solution, ``dx/x`` is asymptotically zero, so
     the initial alpha is one and is accepted immediately. The Armijo constant
-    c1 is below one half, matching unit-step acceptance conditions.
+    c1 is below one half, matching unit-step acceptance conditions. Logarithmic
+    remainder terms are cancellation-reduced, not claimed exact in float64.
     """
     slope = float(np.dot(g_x, dx))
     if not np.isfinite(slope) or slope >= 0.0:

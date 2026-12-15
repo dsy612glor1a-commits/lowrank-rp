@@ -44,6 +44,51 @@ class SpectralBoundResult:
     kappa_norm_bound: float
 
 
+@dataclass(frozen=True)
+class LinearSystemErrors:
+    """Distinguishes normwise backward stability from forward relative error."""
+
+    rel_residual: float
+    norm_backward_err: float
+    rel_forward_err: float
+
+
+def linear_system_errors(
+    A_dense: np.ndarray,
+    dx: np.ndarray,
+    rhs: np.ndarray,
+    dx_ref: Optional[np.ndarray] = None,
+) -> LinearSystemErrors:
+    """Compute relative residual, normwise backward error, and forward error."""
+    matrix = np.asarray(A_dense, dtype=np.float64)
+    solution = np.asarray(dx, dtype=np.float64)
+    right_hand_side = np.asarray(rhs, dtype=np.float64)
+    residual_norm = float(
+        np.linalg.norm(matrix @ solution - right_hand_side, ord=2)
+    )
+    rhs_norm = max(float(np.linalg.norm(right_hand_side, ord=2)), 1e-300)
+    solution_norm = float(np.linalg.norm(solution, ord=2))
+    matrix_norm = float(np.linalg.norm(matrix, ord=2))
+    backward_denominator = max(
+        matrix_norm * solution_norm + rhs_norm,
+        1e-300,
+    )
+
+    forward_error = float("nan")
+    if dx_ref is not None:
+        reference = np.asarray(dx_ref, dtype=np.float64)
+        reference_norm = max(float(np.linalg.norm(reference, ord=2)), 1e-300)
+        forward_error = (
+            float(np.linalg.norm(solution - reference, ord=2)) / reference_norm
+        )
+
+    return LinearSystemErrors(
+        rel_residual=residual_norm / rhs_norm,
+        norm_backward_err=residual_norm / backward_denominator,
+        rel_forward_err=forward_error,
+    )
+
+
 def _positive_x(x: np.ndarray, n: int) -> np.ndarray:
     values = np.asarray(x, dtype=np.float64)
     if values.shape != (n,):

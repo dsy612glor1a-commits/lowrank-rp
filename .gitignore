@@ -5,3 +5,13 @@ __pycache__/
 dist/
 build/
 .venv/
+
+# TeX build artifacts
+*.aux
+*.fdb_latexmk
+*.fls
+*.log
+*.out
+*.synctex.gz
+*.toc
+math_fomulae.pdf

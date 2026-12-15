@@ -5,6 +5,7 @@
 \usepackage{bm}
 \usepackage{booktabs}
 \usepackage{enumitem}
+\usepackage{tabularx}
 \usepackage[hidelinks]{hyperref}
 
 % Theorem environments
@@ -158,11 +159,12 @@ Observe that $\tilde{U}\tilde{U}^\top = Q_u R_u R_u^\top Q_u^\top = Q_u W \Sigma
 Inverting the diagonal blocks and noting $\widehat{Q}_\perp \widehat{Q}_\perp^\top = I_n - \widehat{Q}\widehat{Q}^\top$ yields \eqref{eq:qr_svd_sol}.
 \end{proof}
 
-In implementation, $\tilde r_\perp$ is evaluated with two-pass Daniel--Gragg--Kaufman--Stewart re-orthogonalization to preserve numerical orthogonality, subject to the usual floating-point orthogonalization error
-\(\|\widehat Q^\top\tilde r_\perp\|_2=\mathcal O(u\|\tilde r\|_2)\). This avoids forming \(I+\tilde U^\top\tilde U\), preventing the Gram-matrix condition from being squared before decomposition. It does not eliminate the standard floating-point subtraction error in the projected residual.
+In implementation, $\tilde r_\perp$ is evaluated with two-pass DGKS re-orthogonalization to preserve numerical orthogonality, subject to the usual floating-point error
+\(\|\widehat Q^\top\tilde r_\perp\|_2=\mathcal O(u\|\tilde r\|_2)\).
+This avoids forming \(I+\tilde U^\top\tilde U\), preventing the Gram-matrix condition from being squared before decomposition. It does not eliminate the standard floating-point subtraction error in the projected residual.
 
 % ============================================================================
-\section{Perturbed Covariance \& Preconditioned Inexact Newton-PCG}
+\section{Perturbed Covariance: Inexact Newton-PCG}
 % ============================================================================
 
 In empirical asset markets, $\Sigma$ rarely satisfies an exact $k$-factor identity; instead,
@@ -282,7 +284,7 @@ If $\eta_t=\min(\eta_{\max},c\,\nu(x_t))$, then $\alpha_t=1$ is accepted for all
 \]
 \end{corollary}
 
-\subsection{Two-Stage $M^{-1}$-Dual Stopping Protocol}
+\subsection{Two-Stage \texorpdfstring{$M^{-1}$}{M-inverse}-Dual Stopping Protocol}
 To avoid oversolving far from $x^*$ while retaining local quadratic convergence, we terminate inner PCG at residual $r^{(m)} = -g(x_t) - H(x_t)\Delta x^{(m)}$ using the affine-invariant $M(x_t)^{-1}$ dual norm:
 \begin{equation}\label{eq:ew_stop}
   \|r^{(m)}\|_{M(x_t)^{-1}} \le \eta_t \|g(x_t)\|_{M(x_t)^{-1}}, \qquad
@@ -374,7 +376,7 @@ Near $x^*$, evaluating $f(x + \alpha \Delta x) - f(x)$ directly can stagnate. Us
 \end{equation}
 For $|\alpha \delta_i| < 10^{-4}$, $\log(1 + t) - t = -\frac{t^2}{2} + \frac{t^3}{3} - \frac{t^4}{4} + \cdots$ is evaluated via truncated Taylor series, preserving full 53-bit relative precision down to machine zero while reusing a single $\Sigma \Delta x$ product across all backtracking trials.
 
-\subsection{$O(nk + \mathrm{nnz}(E))$ Factor-Cached CSR Coordinate Descent}
+\subsection{\texorpdfstring{$O(nk + \mathrm{nnz}(E))$}{O(nk + nnz(E))} Factor-Cached CSR Coordinate Descent}
 Fixing $x_{-i}$, minimizing $f(x)$ with respect to $x_i > 0$ yields the scalar quadratic equation $\Sigma_{ii} x_i^2 + c_i x_i - b_i = 0$, where $\Sigma_{ii} = d_i + \|u_i\|_2^2 + E_{ii} > 0$ and the off-diagonal coupling is:
 \begin{equation}
   c_i = \sum_{j \neq i} \Sigma_{ij} x_j
@@ -414,7 +416,8 @@ can remain $\mathcal O(u)$. The implementation therefore reports both quantities
 \centering
 \caption{Per-iteration flop and memory complexity ($k \ll n$, $m$: inner PCG steps).}
 \vspace{4pt}
-\begin{tabular}{@{}llll@{}}
+\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X@{}}
 \toprule
 \textbf{Method} & \textbf{Covariance Scope} & \textbf{Flops per Outer Step} & \textbf{Working Memory} \\
 \midrule
@@ -424,7 +427,7 @@ Woodbury Newton (QR-SVD) & Ill-cond.\ $D + UU^\top$ & $\mathcal{O}(nk^2 + k^3)$ 
 Woodbury Inexact Newton-PCG & $D + UU^\top + E$ & $\mathcal{O}\big(nk^2 + m(nk + \mathrm{nnz}(E))\big)$ & $\mathcal{O}(nk + \mathrm{nnz}(E))$ \\
 Factor-Cached CCD (1 sweep) & $D + UU^\top + E$ & $\mathcal{O}(nk + \mathrm{nnz}(E))$ & $\mathcal{O}(nk + \mathrm{nnz}(E))$ \\
 \bottomrule
-\end{tabular}
+\end{tabularx}
 \end{table}
 
 \end{document}

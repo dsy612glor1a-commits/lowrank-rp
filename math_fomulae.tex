@@ -6,6 +6,7 @@
 \usepackage{booktabs}
 \usepackage{enumitem}
 \usepackage{tabularx}
+\usepackage{graphicx}
 \usepackage[hidelinks]{hyperref}
 
 % Theorem environments
@@ -407,6 +408,134 @@ Avoiding formation of $I_k+\tilde U^\top\tilde U$ prevents pre-factorization Gra
  {\|M\|_2\|\widehat{\Delta x}\|_2+\|r\|_2}
 \]
 can remain $\mathcal O(u)$. The implementation therefore reports both quantities separately and should not claim unconditional forward stability.
+
+% ============================================================================
+\section{Numerical Experiments}
+% ============================================================================
+
+All experiments use single-threaded BLAS/OpenMP settings
+(\texttt{OMP\_NUM\_THREADS=1}, \texttt{OPENBLAS\_NUM\_THREADS=1},
+\texttt{MKL\_NUM\_THREADS=1}). Full-mode timings report medians over five
+independent trials, with Numba kernels pre-warmed before timing. We track the
+relative risk-budget error
+$\mathcal{E}_{\mathrm{RC}}(w):=\|\mathrm{RRC}(w)-b\|_\infty$, the weighted
+barrier residual, normwise backward error, and relative forward error against
+a 100-digit \texttt{Decimal} reference.
+
+\subsection{Scaling and Dimension-Free PCG Convergence (Exp.~1)}
+On the heterogeneous CSR sector-block model ($k=10$, block size 20,
+$\mathrm{tol}=10^{-10}$), Table~\ref{tab:exp1} and
+Figure~\ref{fig:exp1} confirm sub-quadratic scaling. At $n=1{,}600$, Woodbury-PCG
+(\textbf{3.36~ms}) and Hybrid (\textbf{3.47~ms}) outperform Dense Cholesky
+Newton (\textbf{403.57~ms}) by \textbf{116--120$\times$}. As $n$ scales
+$50\times$ from $100$ to $5{,}000$, average inner PCG steps remain bounded
+($1.60$ to $1.17$), with
+$\cond(\widetilde H(x^*))\le 1.013$. At $n=5{,}000$, Hybrid
+(4.51~ms) overtakes Numba CSR Factor-CCD (6.57~ms).
+
+\begin{table}[htbp]
+\centering
+\caption{Median wall-clock runtime (ms), average inner PCG steps, and exact
+$\cond(\widetilde H(x^*))$ ($k=10$, $\mathrm{tol}=10^{-10}$).}
+\label{tab:exp1}
+\vspace{4pt}
+\small
+\begin{tabular}{@{}rrrrrrr@{}}
+\toprule
+$n$ & Dense (ms) & CCD (ms) & W-PCG (ms) & Hybrid (ms) & Avg.\ PCG &
+$\cond(\widetilde H(x^*))$ \\
+\midrule
+100   & 0.70    & 0.23 & 0.94 & 0.75 & 1.60 & 1.013 \\
+800   & 73.67   & 1.10 & 1.41 & 1.07 & 1.40 & 1.002 \\
+1,600 & 403.57  & 2.33 & 3.36 & 3.47 & 1.40 & 1.001 \\
+3,200 & ---     & 5.06 & 3.59 & 3.69 & 1.17 & 1.001 \\
+5,000 & ---     & 6.57 & 6.53 & \textbf{4.51} & 1.17 & 1.000 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\textwidth]{experiments/figures/exp1_scaling.pdf}
+  \caption{Exp.~1: runtime scaling up to $n=5{,}000$ and
+  dimension-independent inner PCG counts together with the spectral bound.}
+  \label{fig:exp1}
+\end{figure}
+
+\subsection{Preconditioner Rank Trade-Off and IFT Sensitivity (Exp.~2)}
+For the power-law covariance sweep with $n=600$ and $k_{\mathrm{true}}=40$
+(Figure~\ref{fig:exp2}), ranks $k\ge5$ capture the pervasive modes well. The
+first-order IFT prediction agrees closely with the exact nonlinear solution
+shift: $6.60\times10^{-2}$ versus $5.89\times10^{-2}$ at $k=5$, and
+$1.61\times10^{-2}$ versus $1.58\times10^{-2}$ at $k=20$. At $k=0$, the
+preconditioned condition number reaches $316.54$, and the rank-zero
+linearization is outside a reliably predictive local regime. Because $E_k$
+is dense for $k<40$, eliminating the $\mathcal O(n^2)$ residual matvec
+dominates the $\mathcal O(nk^2)$ factorization through the right-hand
+endpoint $k^*=40$. The observed minimum runtime is \textbf{1.78~ms} at
+$k=40$, compared with \textbf{5.31~ms} at $k=0$.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\textwidth]{experiments/figures/exp2_truncation_pareto.pdf}
+  \caption{Exp.~2: preconditioner-rank Pareto trade-off and first-order IFT
+  truncation sensitivity ($n=600$, $k_{\mathrm{true}}=40$).}
+  \label{fig:exp2}
+\end{figure}
+
+\subsection{Backward versus Forward Stability and Solver Phase Diagram (Exp.~3)}
+Table~\ref{tab:exp3a} and Figure~\ref{fig:exp3}(a) compare structured solves
+against a 100-digit \texttt{Decimal} oracle for $n=32$, $k=4$. At
+$\sigma_1(\tilde U)=10^8$, Dense Cholesky and standard Woodbury Cholesky
+produce forward errors $3.10\times10^{-1}$ and $1.02\times10^{-2}$, while
+QR-SVD gives $6.32\times10^{-9}$ forward error. Both Cholesky variants fail
+or become unusable at $10^9$--$10^{10}$, whereas QR-SVD maintains
+$1.15\times10^{-7}$ forward error and $5.38\times10^{-17}$ normwise backward
+error through $\sigma_1=10^{10}$.
+
+\begin{table}[htbp]
+\centering
+\caption{Relative forward error and normwise backward error versus a
+100-digit \texttt{Decimal} oracle ($n=32$, $k=4$, trailing-subspace RHS).
+``---'' denotes Cholesky \texttt{LinAlgError}.}
+\label{tab:exp3a}
+\vspace{4pt}
+\small
+\begin{tabular}{@{}rrrrr@{}}
+\toprule
+$\sigma_1(\tilde U)$ & Dense fwd & Woodbury-Chol fwd & QR-SVD fwd & QR-SVD bwd \\
+\midrule
+$10^2$    & $1.68\times10^{-13}$ & $9.96\times10^{-14}$ &
+$\mathbf{1.87\times10^{-15}}$ & $2.78\times10^{-17}$ \\
+$10^5$    & $2.12\times10^{-7}$ & $1.78\times10^{-7}$ &
+$\mathbf{5.44\times10^{-12}}$ & $3.17\times10^{-17}$ \\
+$10^8$    & $3.10\times10^{-1}$ & $1.02\times10^{-2}$ &
+$\mathbf{6.32\times10^{-9}}$ & $4.03\times10^{-17}$ \\
+$10^9$    & --- & --- & $\mathbf{7.80\times10^{-8}}$ &
+$4.05\times10^{-17}$ \\
+$10^{10}$ & --- & $9.91\times10^{-1}$ &
+$\mathbf{1.15\times10^{-7}}$ & $5.38\times10^{-17}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\textwidth]{experiments/figures/exp3_stability_phase.pdf}
+  \caption{Exp.~3: (a) ill-conditioned stability versus the 100-digit oracle;
+  (b) Factor-CCD versus Newton-PCG/Hybrid speedup phase diagram ($n=800$).}
+  \label{fig:exp3}
+\end{figure}
+
+\section{Limitations}
+The measured crossover is problem- and implementation-dependent. On the
+$n=800$ phase grid, Numba-compiled CSR Factor-CCD is often faster than the
+pure Python/SciPy Woodbury-PCG implementation because of lower dispatch
+overhead, whereas Hybrid benefits from CCD warm-starting in several
+loose-tolerance and extreme-budget cells. The reported speedups are not
+universal hardware guarantees. The $n=5000$ dense baselines are intentionally
+omitted because Dense Newton exceeds the experimental cap, and the stability
+oracle covers only the $n=32$, $k=4$ factor systems stated above.
 
 % ============================================================================
 \section{Asymptotic Complexity Summary}

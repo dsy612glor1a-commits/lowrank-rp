@@ -115,14 +115,12 @@ def test_pcg_dual_norm_under_extreme_risk_budget_dispersion():
 
 
 def test_qr_svd_is_stable_and_safe_from_overflow():
-    problem = make_ill_conditioned(
-        n=80, k=6, cond_u=1e8, budget_ratio=1e6, seed=44
-    )
-    result = solve_woodbury_newton(
-        problem, method="qr_svd", tol=1e-11, max_iter=120
-    )
-    assert result.converged
-    assert result.metrics.rc_rel_max_err < 1e-9
+    prob = make_ill_conditioned(n=80, k=6, cond_u=1e8, budget_ratio=1e6, seed=44)
+    res_qr = solve_woodbury_newton(prob, method="qr_svd", tol=1e-11, max_iter=120)
+    assert res_qr.converged
+    assert res_qr.metrics.barrier_grad_norm <= 1e-11 * 1.05
+    assert res_qr.metrics.rc_rel_max_err < 1e-9
+
 
     rng = np.random.default_rng(99)
     n, rank = 60, 4

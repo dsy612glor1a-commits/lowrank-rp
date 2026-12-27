@@ -1,5 +1,8 @@
 # lowrank-rp
 
+[![CI](https://github.com/dsy612glor1a-commits/lowrank-rp/actions/workflows/ci.yml/badge.svg)](https://github.com/dsy612glor1a-commits/lowrank-rp/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 Fast, numerically stable Risk Parity (Risk Budgeting) portfolio optimization under exact and perturbed low-rank covariance structures
 
 $$

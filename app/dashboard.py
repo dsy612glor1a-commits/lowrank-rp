@@ -8,6 +8,11 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
+try:
+    from app.i18n import LANGUAGES, t
+except ImportError:
+    from i18n import LANGUAGES, t
+
 from lowrank_rp import (
     RiskParityProblem,
     risk_contributions,
@@ -49,20 +54,33 @@ def cached_warmup() -> bool:
 
 
 cached_warmup()
-st.title("⚖️ lowrank-rp: Live Market Risk Parity & Factor Preconditioning Lab")
-st.caption(
-    "Structured Newton-PCG & QR-SVD Risk Parity optimization on real equity/ETF "
-    r"covariance matrices ($\Sigma = D + UU^\top + E$)."
-)
+
+PRESET_KEYS: list[tuple[str, str | None]] = [
+    ("preset_all_weather", "All-Weather Multi-Asset ETFs (8)"),
+    ("preset_sectors", "US Sector SPDR ETFs (11)"),
+    ("preset_megacap", "US Mega-Cap Equities (15)"),
+    ("preset_custom", None),
+]
 
 with st.sidebar:
-    st.header("1. Market Universe")
-    preset_name = st.selectbox(
-        "Preset Universe", list(PRESET_UNIVERSES) + ["Custom"]
+    lang = st.selectbox(
+        t("en", "lang_label"),
+        options=list(LANGUAGES.keys()),
+        format_func=lambda code: LANGUAGES[code],
+        index=0,
     )
-    if preset_name == "Custom":
+    st.divider()
+
+    st.header(t(lang, "sec_universe"))
+    preset_id = st.selectbox(
+        t(lang, "preset_label"),
+        options=[key for key, _ in PRESET_KEYS],
+        format_func=lambda key: t(lang, key),
+    )
+    preset_map = dict(PRESET_KEYS)
+    if preset_map[preset_id] is None:
         raw_tickers = st.text_input(
-            "Tickers (comma-separated)",
+            t(lang, "custom_tickers_label"),
             "SPY, QQQ, TLT, GLD, NVDA, AAPL, JPM, XOM",
         )
         tickers = [
@@ -71,36 +89,37 @@ with st.sidebar:
             if ticker.strip()
         ]
     else:
-        tickers = PRESET_UNIVERSES[preset_name]
+        tickers = PRESET_UNIVERSES[preset_map[preset_id]]
         st.code(", ".join(tickers), language="text")
 
-    period = st.selectbox("History Period", ["1y", "2y", "3y", "5y"], index=2)
-    shrinkage = st.slider("Diagonal Shrinkage δ", 0.0, 0.30, 0.05, 0.01)
+    period = st.selectbox(t(lang, "period_label"), ["1y", "2y", "3y", "5y"], index=2)
+    shrinkage = st.slider(t(lang, "shrinkage_label"), 0.0, 0.30, 0.05, 0.01)
 
-    st.header("2. Factor Preconditioner")
+    st.header(t(lang, "sec_precond"))
     k_rank = st.slider(
-        "Factor Rank k (for U)",
+        t(lang, "k_rank_label"),
         0,
         max(1, len(tickers)),
         min(3, len(tickers)),
     )
     tolerance_exponent = st.select_slider(
-        "Target Barrier Tolerance",
+        t(lang, "tol_label"),
         options=[-6, -8, -10, -12],
         value=-10,
     )
     tolerance = 10.0**tolerance_exponent
 
-    st.header("3. Backtest Settings")
-    lookback = st.slider(
-        "Rolling Window (trading days)", 63, 252, 126, 21
-    )
+    st.header(t(lang, "sec_backtest"))
+    lookback = st.slider(t(lang, "lookback_label"), 63, 252, 126, 21)
     rebalance_frequency = st.selectbox(
-        "Rebalance Frequency",
+        t(lang, "rebal_label"),
         [5, 21, 63],
         index=1,
-        format_func=lambda days: f"Every {days} days",
+        format_func=lambda days: t(lang, "rebal_fmt", d=days),
     )
+
+st.title(t(lang, "title"))
+st.caption(t(lang, "caption"))
 
 if len(tickers) < 2:
     st.error("Enter at least two ticker symbols.")
@@ -109,42 +128,55 @@ if len(tickers) < 2:
 valid_tickers, dates, prices, is_live = cached_fetch(tuple(tickers), period)
 n_assets = len(valid_tickers)
 k_rank = min(k_rank, n_assets)
+
 if is_live:
     st.success(
-        f"Loaded live Yahoo Finance data: **{n_assets} assets** × "
-        f"**{len(dates)} trading days** ({dates[0]} → {dates[-1]})."
+        t(
+            lang,
+            "live_status",
+            n=n_assets,
+            days=len(dates),
+            start=dates[0],
+            end=dates[-1],
+        )
     )
 else:
-    st.warning(
-        "Live Yahoo Finance unavailable — using deterministic offline market data."
-    )
+    st.warning(t(lang, "fallback_status"))
 
 returns = prices[1:] / prices[:-1] - 1.0
 covariance = estimate_shrunk_covariance(returns, shrinkage=shrinkage)
 decomposition = decompose_factor_covariance(covariance, k=k_rank)
 equal_budget = np.full(n_assets, 1.0 / n_assets, dtype=np.float64)
 problem = RiskParityProblem(
-    cov=decomposition.cov, b=equal_budget, name="live_market_rp"
+    cov=decomposition.cov,
+    b=equal_budget,
+    name="live_market_rp",
 )
 
 market_tab, theory_tab, solver_tab, backtest_tab = st.tabs(
     [
-        "📈 Market Trends",
-        "🔬 Factor Decomposition & Theory",
-        "⚖️ Risk Parity Solver & Race",
-        "📊 Rolling OOS Backtest",
+        t(lang, "tab_trends"),
+        t(lang, "tab_theory"),
+        t(lang, "tab_solver"),
+        t(lang, "tab_backtest"),
     ]
 )
 
 with market_tab:
     normalized_prices = 100.0 * prices / prices[0:1, :]
     price_frame = pd.DataFrame(
-        normalized_prices, index=dates, columns=valid_tickers
+        normalized_prices,
+        index=dates,
+        columns=valid_tickers,
     )
     price_figure = px.line(
         price_frame,
-        title="Normalized Price Trajectories (Base = 100)",
-        labels={"index": "Date", "value": "Normalized Price", "variable": "Ticker"},
+        title=t(lang, "px_title"),
+        labels={
+            "index": t(lang, "axis_date"),
+            "value": t(lang, "axis_norm_px"),
+            "variable": t(lang, "axis_ticker"),
+        },
     )
     price_figure.update_layout(height=420, legend=dict(orientation="h", y=-0.2))
     st.plotly_chart(price_figure, use_container_width=True)
@@ -160,7 +192,7 @@ with market_tab:
             color_continuous_scale="RdBu_r",
             zmin=-1.0,
             zmax=1.0,
-            title="Annualized Correlation Matrix",
+            title=t(lang, "corr_title"),
         )
         correlation_figure.update_layout(height=400)
         st.plotly_chart(correlation_figure, use_container_width=True)
@@ -171,25 +203,34 @@ with market_tab:
         ) - 1.0
         summary = pd.DataFrame(
             {
-                "Ticker": valid_tickers,
-                "Ann. Return": [f"{value:.1%}" for value in annualized_return],
-                "Ann. Vol": [f"{value:.1%}" for value in volatility],
-                "Sharpe (rf=0)": [
+                t(lang, "col_ticker"): valid_tickers,
+                t(lang, "col_ann_ret"): [
+                    f"{value:.1%}" for value in annualized_return
+                ],
+                t(lang, "col_ann_vol"): [
+                    f"{value:.1%}" for value in volatility
+                ],
+                t(lang, "col_sharpe"): [
                     f"{ret / max(vol, 1e-9):.2f}"
                     for ret, vol in zip(annualized_return, volatility)
                 ],
             }
         )
-        st.subheader("Asset Summary")
+        st.subheader(t(lang, "asset_summary"))
         st.dataframe(
-            summary, use_container_width=True, hide_index=True, height=360
+            summary,
+            use_container_width=True,
+            hide_index=True,
+            height=360,
         )
 
 with theory_tab:
     exact_result = solve_woodbury_pcg(problem, tol=1e-12)
     spectral = spectral_bound_analysis(problem, exact_result.x, method="dense")
     truncated_result = solve_woodbury_newton(
-        problem, method="qr_svd", ignore_residual=True, tol=1e-12
+        problem,
+        ignore_residual=True,
+        tol=1e-12,
     )
     exact_shift = float(
         np.linalg.norm(exact_result.x - truncated_result.x, ord=2)
@@ -199,7 +240,9 @@ with theory_tab:
             truncated_result.x * truncated_result.x
         )
         solve_hessian = make_woodbury_solver(
-            diagonal, decomposition.cov.U, method="qr_svd"
+            diagonal,
+            decomposition.cov.U,
+            method="qr_svd",
         )
         predicted_shift = float(
             np.linalg.norm(
@@ -212,15 +255,19 @@ with theory_tab:
 
     metric_cols = st.columns(4)
     metric_cols[0].metric(
-        "Explained Variance (Top-k)",
+        t(lang, "m_explained"),
         f"{decomposition.explained_variance_ratio:.1%}",
     )
-    metric_cols[1].metric("Exact κ(H̃(x*))", f"{spectral.kappa_exact:.3f}")
+    metric_cols[1].metric(
+        t(lang, "m_kappa_exact"),
+        f"{spectral.kappa_exact:.3f}",
+    )
     metric_cols[2].metric(
-        "Thm. 3.1 Bound κ_tight", f"{spectral.kappa_tight_bound:.3f}"
+        t(lang, "m_kappa_bound"),
+        f"{spectral.kappa_tight_bound:.3f}",
     )
     metric_cols[3].metric(
-        "Truncated RC Max Error",
+        t(lang, "m_trunc_rc"),
         f"{truncated_result.metrics.rc_max_err:.2e}",
     )
 
@@ -239,80 +286,98 @@ with theory_tab:
             )
         )
         scree.update_layout(
-            title=f"Empirical Covariance Scree Plot (Blue: Retained k={k_rank}, Orange: Tail E)",
+            title=t(lang, "scree_title", k=k_rank),
             yaxis_type="log",
-            yaxis_title="Eigenvalue (log scale)",
+            yaxis_title=t(lang, "scree_yaxis"),
             height=380,
         )
         st.plotly_chart(scree, use_container_width=True)
 
     with explanation_col:
-        st.subheader("Live Theorem Verification")
+        st.subheader(t(lang, "thm_header"))
         st.markdown(
-            f"""
-            * **Theorem 3.1 (One-Sided Spectral Bound):**  
-              `κ_exact = {spectral.kappa_exact:.4f}` ≤
-              `κ_tight = {spectral.kappa_tight_bound:.4f}`
-              (`μ_min = {spectral.mu_min:.4f}`, `μ_max = {spectral.mu_max:.4f}`).  
-              By construction, $E \\succeq 0$ up to floating-point roundoff.
-            * **Theorem 5.1 (First-Order Truncation Sensitivity):**  
-              Exact shift: `{exact_shift:.3e}`; first-order IFT prediction:
-              `{predicted_shift:.3e}`.
-            * **Average Inner PCG Steps:**  
-              `{exact_result.pcg_iters_total / max(1, exact_result.iterations):.2f}`
-              steps per outer Newton iteration.
-            """
+            t(
+                lang,
+                "thm_body",
+                kappa_exact=f"{spectral.kappa_exact:.4f}",
+                kappa_bound=f"{spectral.kappa_tight_bound:.4f}",
+                mu_min=f"{spectral.mu_min:.4f}",
+                mu_max=f"{spectral.mu_max:.4f}",
+                exact_shift=f"{exact_shift:.3e}",
+                ift_shift=f"{predicted_shift:.3e}",
+                avg_pcg=(
+                    f"{exact_result.pcg_iters_total / max(1, exact_result.iterations):.2f}"
+                ),
+            )
         )
 
 with solver_tab:
     dense_result = solve_dense_newton(problem, tol=tolerance)
     pcg_result = solve_woodbury_pcg(
-        problem, forcing="eisenstat_walker", tol=tolerance
+        problem,
+        forcing="eisenstat_walker",
+        tol=tolerance,
     )
     ccd_result = solve_factor_ccd(
-        problem, tol=tolerance, max_sweeps=5000
+        problem,
+        tol=tolerance,
+        max_sweeps=5000,
     )
     hybrid_result = solve_hybrid_pcg(
-        problem, ccd_sweeps=4, tol=tolerance
+        problem,
+        ccd_sweeps=4,
+        tol=tolerance,
     )
 
     race = pd.DataFrame(
         [
             {
-                "Solver": result.solver_name,
-                "Converged": result.converged,
-                "Time (ms)": round(result.wall_time_sec * 1e3, 3),
-                "Outer Iters / Sweeps": result.iterations,
-                "Total PCG Steps": result.pcg_iters_total,
-                "Barrier Norm": f"{result.metrics.barrier_grad_norm:.2e}",
-                "Max |RC_i - b_i|": f"{result.metrics.rc_max_err:.2e}",
+                t(lang, "col_solver"): result.solver_name,
+                t(lang, "col_time_ms"): round(
+                    result.wall_time_sec * 1e3,
+                    3,
+                ),
+                t(lang, "col_outer"): result.iterations,
+                t(lang, "col_pcg"): result.pcg_iters_total,
+                t(lang, "col_barrier"): (
+                    f"{result.metrics.barrier_grad_norm:.2e}"
+                ),
+                t(lang, "col_max_rc"): (
+                    f"{result.metrics.rc_max_err:.2e}"
+                ),
             }
-            for result in (dense_result, pcg_result, ccd_result, hybrid_result)
+            for result in (
+                dense_result,
+                pcg_result,
+                ccd_result,
+                hybrid_result,
+            )
         ]
     )
-    st.subheader("Live Solver Comparison")
+    st.subheader(t(lang, "race_header"))
     st.dataframe(race, use_container_width=True, hide_index=True)
 
     equal_weights = np.full(n_assets, 1.0 / n_assets)
     equal_rc = risk_contributions(problem, equal_weights)
     risk_parity_rc = risk_contributions(problem, pcg_result.w)
+
     weight_col, contribution_col = st.columns(2)
     with weight_col:
         weights_figure = go.Figure()
         weights_figure.add_bar(
-            name="Equal Weight (1/N)",
+            name=t(lang, "strat_eq"),
             x=valid_tickers,
             y=equal_weights * 100.0,
         )
         weights_figure.add_bar(
-            name="Risk Parity (Woodbury-PCG)",
+            name=t(lang, "strat_rp"),
             x=valid_tickers,
             y=pcg_result.w * 100.0,
         )
         weights_figure.update_layout(
             barmode="group",
-            title="Portfolio Capital Weights (%)",
-            yaxis_title="Weight (%)",
+            title=t(lang, "chart_weights_title"),
+            yaxis_title=t(lang, "chart_weights_y"),
             height=380,
         )
         st.plotly_chart(weights_figure, use_container_width=True)
@@ -320,12 +385,12 @@ with solver_tab:
     with contribution_col:
         contributions_figure = go.Figure()
         contributions_figure.add_bar(
-            name="Equal Weight (1/N)",
+            name=t(lang, "strat_eq"),
             x=valid_tickers,
             y=equal_rc * 100.0,
         )
         contributions_figure.add_bar(
-            name="Risk Parity (Woodbury-PCG)",
+            name=t(lang, "strat_rp"),
             x=valid_tickers,
             y=risk_parity_rc * 100.0,
         )
@@ -333,21 +398,25 @@ with solver_tab:
             y=100.0 / n_assets,
             line_dash="dash",
             line_color="gray",
-            annotation_text="Target b_i",
+            annotation_text=t(lang, "target_bi"),
         )
         contributions_figure.update_layout(
             barmode="group",
-            title="Relative Risk Contributions (%)",
-            yaxis_title="Risk Contribution (%)",
+            title=t(lang, "chart_rc_title"),
+            yaxis_title=t(lang, "chart_rc_y"),
             height=380,
         )
         st.plotly_chart(contributions_figure, use_container_width=True)
 
 with backtest_tab:
-    if len(prices) <= lookback + 5:
+    if len(prices) <= lookback + 10:
         st.error(
-            f"Selected history ({len(prices)} days) is too short for "
-            f"rolling window {lookback}."
+            t(
+                lang,
+                "bt_short_err",
+                days=len(prices),
+                lookback=lookback,
+            )
         )
     else:
         backtest = rolling_backtest(
@@ -357,6 +426,11 @@ with backtest_tab:
             rebalance_freq=rebalance_frequency,
             shrinkage=shrinkage,
         )
+        strategy_labels = {
+            "Risk Parity (Woodbury-PCG)": t(lang, "strat_rp"),
+            "Equal Weight (1/N)": t(lang, "strat_eq"),
+            "Inverse Volatility": t(lang, "strat_iv"),
+        }
         backtest_dates = dates[lookback:]
         wealth_figure = go.Figure()
         for name, metrics in backtest.items():
@@ -365,16 +439,18 @@ with backtest_tab:
                     x=backtest_dates,
                     y=metrics.wealth_curve,
                     mode="lines",
-                    name=name,
+                    name=strategy_labels.get(name, name),
                 )
             )
         wealth_figure.update_layout(
-            title=(
-                f"Out-of-Sample Cumulative Wealth "
-                f"(Window={lookback}d, Rebalance={rebalance_frequency}d)"
+            title=t(
+                lang,
+                "bt_title",
+                lookback=lookback,
+                rebal=rebalance_frequency,
             ),
-            xaxis_title="Date",
-            yaxis_title="Cumulative Wealth (Start = 1.0)",
+            xaxis_title=t(lang, "axis_date"),
+            yaxis_title=t(lang, "bt_yaxis"),
             height=420,
         )
         st.plotly_chart(wealth_figure, use_container_width=True)
@@ -382,15 +458,20 @@ with backtest_tab:
         backtest_summary = pd.DataFrame(
             [
                 {
-                    "Strategy": metrics.name,
-                    "Ann. Return": f"{metrics.ann_return:.2%}",
-                    "Ann. Volatility": f"{metrics.ann_vol:.2%}",
-                    "Sharpe Ratio": f"{metrics.sharpe:.2f}",
-                    "Max Drawdown": f"{metrics.max_drawdown:.2%}",
+                    t(lang, "col_strategy"): strategy_labels.get(
+                        metrics.name,
+                        metrics.name,
+                    ),
+                    t(lang, "col_ann_ret"): f"{metrics.ann_return:.2%}",
+                    t(lang, "col_ann_vol"): f"{metrics.ann_vol:.2%}",
+                    t(lang, "col_sharpe"): f"{metrics.sharpe:.2f}",
+                    t(lang, "col_max_dd"): f"{metrics.max_drawdown:.2%}",
                 }
                 for metrics in backtest.values()
             ]
         )
         st.dataframe(
-            backtest_summary, use_container_width=True, hide_index=True
+            backtest_summary,
+            use_container_width=True,
+            hide_index=True,
         )

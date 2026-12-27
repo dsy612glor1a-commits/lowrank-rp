@@ -87,4 +87,15 @@ pip install -e ".[palomar]"
 pytest tests/test_palomar_crossval.py -v
 ```
 
+## Live Market Dashboard
+
+Install the optional app dependencies and launch the Streamlit dashboard:
+
+```bash
+pip install -e ".[dev,app]"
+streamlit run app/dashboard.py
+```
+
+Yahoo Finance is used when available; the dashboard warns and switches to deterministic synthetic market data when live data cannot be retrieved.
+
 I guess this is a good exercise for MATH2131 lol. Thanks AI to bring me through formulae, and transfer my thoughts and handscript into latex and more rigorous formulation.

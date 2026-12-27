@@ -2,10 +2,10 @@
 
 Fast, numerically stable Risk Parity (Risk Budgeting) portfolio optimization under exact and perturbed low-rank covariance structures
 
-\[
+$$
 \Sigma=D+UU^\top+E\in\mathbb S_{++}^{n},
 \qquad U\in\mathbb R^{n\times k},\quad k\ll n.
-\]
+$$
 
 Built around Spinu's strictly convex logarithmic-barrier formulation, this project extends exact Woodbury Newton methods to perturbed factor models with:
 
@@ -83,3 +83,5 @@ Optional Palomar cross-validation:
 pip install -e ".[palomar]"
 pytest tests/test_palomar_crossval.py -v
 ```
+
+I guess this is a good exercise for MATH2131 lol. Thanks AI to bring me through formulae, and transfer my thoughts and handscript into latex and more rigorous formulation.

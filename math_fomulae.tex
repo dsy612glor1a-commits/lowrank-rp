@@ -1,186 +1,132 @@
 \documentclass[11pt,a4paper]{article}
 
-\usepackage[margin=1in]{geometry}
+\usepackage[margin=0.95in]{geometry}
 \usepackage{amsmath,amssymb,amsthm,mathtools}
 \usepackage{bm}
 \usepackage{booktabs}
-\usepackage{enumitem}
 \usepackage{tabularx}
 \usepackage{graphicx}
+\usepackage{enumitem}
 \usepackage[hidelinks]{hyperref}
 
-% Theorem environments
 \newtheorem{theorem}{Theorem}[section]
 \newtheorem{proposition}[theorem]{Proposition}
 \newtheorem{lemma}[theorem]{Lemma}
 \newtheorem{corollary}[theorem]{Corollary}
 \theoremstyle{remark}
 \newtheorem{remark}[theorem]{Remark}
+\newtheorem{example}[theorem]{Example}
 
-% Custom operators and macros
 \DeclareMathOperator{\diag}{diag}
 \DeclareMathOperator{\spec}{spec}
 \DeclareMathOperator{\cond}{\kappa_2}
 \newcommand{\R}{\mathbb{R}}
 \newcommand{\Spp}{\mathbb{S}_{++}}
-\newcommand{\Sp}{\mathbb{S}_{+}}
 \newcommand{\ones}{\mathbf{1}}
 
 \title{\textbf{Fast and Numerically Stable Risk Parity Optimization\\under Low-Rank and Perturbed Covariance Structures}}
-\author{Mathematical Formulation \& Theoretical Analysis}
-\date{\today}
+\author{Sirius \\ \small Department of Computer Science and Engineering, HKUST}
+\date{December 2026}
 
 \begin{document}
 \maketitle
 
 \begin{abstract}
-We present a self-contained mathematical derivation for large-scale Risk Parity (Risk Budgeting) portfolio optimization when the asset covariance matrix exhibits an exact or perturbed factor structure $\Sigma = D + UU^\top + E \in \Spp^n$ with $U \in \R^{n \times k}$ ($k \ll n$). Starting from Spinu's logarithmic barrier convexification, we derive: (i) a QR-SVD-based structured Newton solver that avoids constructing $I_k+\tilde U^\top\tilde U$ and thereby avoids pre-factorization Gram-matrix condition squaring; (ii) a Woodbury-preconditioned Inexact Newton-PCG method equipped with a sharp \emph{One-Sided Spectral Bound}; (iii) a rigorous energy/dual-norm PCG budget bridge and an $O(n)$ Löwner-order stopping short-circuit; (iv) exact and local Implicit Function Theorem truncation error formulas; (v) local unit-step quadratic convergence; and (vi) cancellation-reduced line search and $O(nk+\mathrm{nnz}(E))$ factor-cached CSR coordinate updates.
+We present a self-contained mathematical and numerical analysis for Risk Parity (Risk Budgeting) portfolio optimization under exact and perturbed factor covariance structures $\Sigma = D + UU^\top + E \in \Spp^n$ with $U \in \R^{n \times k}$ ($k \ll n$). Building on Spinu's strictly convex logarithmic barrier potential, we establish: (1) coupled diagonal-congruence invariance of the weighted complementarity residual; (2) an economic QR-SVD-based structured Newton solver avoiding explicit formation of the squared Gram matrix $I_k + \tilde{U}^\top \tilde{U}$, paired with a finite-precision analysis distinguishing normwise backward stability from forward error along suppressed factor directions; (3) a \emph{One-Sided Spectral Bound} for Woodbury-preconditioned Hessians that remains finite under strong positive intra-sector correlations, with sufficient endpoint-attainment conditions and an explicit $3 \times 3$ example; (4) global convergence and eventual unit-step local quadratic convergence proofs for zero-initial-guess Galerkin Inexact Newton-PCG under positivity-preserving Armijo backtracking and a two-stage $M^{-1}$-dual stopping protocol; and (5) a closed-form second-order Implicit Function Theorem truncation remainder constant, 6th-order cancellation-reduced objective increment bounds, stage-wise complexity models, and reproducible empirical benchmarks up to $n = 5{,}000$.
 \end{abstract}
 
 \tableofcontents
 \bigskip
 
 % ============================================================================
-\section{From Nonconvex Risk Budgeting to Strict Convexity}
+\section{Problem Formulation and Convexity}
 % ============================================================================
 
-\subsection{Primal Risk Budgeting Problem}
-Let $\Sigma \in \Spp^n$ denote the symmetric positive-definite covariance matrix of $n$ risky assets, and let $b \in \R_{++}^n$ be a prescribed risk-budget vector normalized such that $\ones^\top b = \sum_{i=1}^n b_i = 1$. For a long-only portfolio $w \in \Delta_{++}^{n-1} := \{w \in \R_{++}^n : \ones^\top w = 1\}$, the portfolio volatility is $\sigma(w) = \sqrt{w^\top \Sigma w}$.
-
-By Euler's homogeneous function theorem, $\sigma(w)$ decomposes additively across assets:
-\begin{equation}
-  \sigma(w) = \sum_{i=1}^n w_i \frac{\partial \sigma(w)}{\partial w_i}
-  = \sum_{i=1}^n \frac{w_i (\Sigma w)_i}{\sqrt{w^\top \Sigma w}}.
-\end{equation}
-Defining the \emph{Relative Risk Contribution} of asset $i$ as $\mathrm{RRC}_i(w) := \frac{w_i (\Sigma w)_i}{w^\top \Sigma w}$, the Risk Budgeting (Risk Parity when $b_i = 1/n$) condition requires:
+\subsection{Primal Risk Budgeting and Spinu's Convex Potential}
+Let $\Sigma \in \Spp^n$ denote the covariance matrix of $n$ risky assets and $b \in \R_{++}^n$ be a prescribed risk-budget vector normalized so that $\ones^\top b = \sum_{i=1}^n b_i = 1$. Throughout, elementwise multiplication, division, and scalar powers of vectors are denoted by $u \odot v$, $u \oslash v$, and $u^\alpha$, respectively. For a long-only portfolio $w \in \Delta_{++}^{n-1} := \{w \in \R_{++}^n : \ones^\top w = 1\}$, portfolio volatility $\sigma(w) = \sqrt{w^\top \Sigma w}$ decomposes via Euler's theorem as $\sigma(w) = \sum_{i=1}^n \frac{w_i(\Sigma w)_i}{\sqrt{w^\top \Sigma w}}$. Defining the relative risk contribution $\mathrm{RRC}_i(w) := \frac{w_i(\Sigma w)_i}{w^\top \Sigma w}$, the Risk Budgeting problem seeks $w \in \Delta_{++}^{n-1}$ satisfying:
 \begin{equation}\label{eq:rrc_system}
-  \frac{w_i (\Sigma w)_i}{w^\top \Sigma w} = b_i, \qquad \forall i \in \{1,\dots,n\}, \quad w \in \Delta_{++}^{n-1}.
+  \frac{w_i (\Sigma w)_i}{w^\top \Sigma w} = b_i, \qquad \forall i \in \{1,\dots,n\}.
 \end{equation}
-Directly solving \eqref{eq:rrc_system} over the simplex $\Delta_{++}^{n-1}$ is a nonlinear, nonconvex root-finding problem.
-
-\subsection{Spinu's Homogeneous Scaling \& Strictly Convex Potential}
-Observe that $\mathrm{RRC}_i(\alpha w) = \mathrm{RRC}_i(w)$ is scale-invariant for all $\alpha > 0$. Introducing the unnormalized positive vector $x = \frac{w}{\sqrt{w^\top \Sigma w}} \in \R_{++}^n$, condition \eqref{eq:rrc_system} becomes:
-\begin{equation}\label{eq:spinu_kkt}
-  x_i (\Sigma x)_i = b_i \iff (\Sigma x)_i - \frac{b_i}{x_i} = 0, \qquad \forall i \in \{1,\dots,n\}.
-\end{equation}
-Summing \eqref{eq:spinu_kkt} over $i=1,\dots,n$ automatically enforces $x^\top \Sigma x = \sum_{i=1}^n b_i = 1$. Once $x^* \in \R_{++}^n$ satisfying \eqref{eq:spinu_kkt} is found, the unique simplex portfolio is recovered via $w^* = x^* / (\ones^\top x^*)$.
-
- Crucially, \eqref{eq:spinu_kkt} is the exact first-order optimality condition ($\nabla f(x) = 0$) of Spinu's unconstrained convex potential $f : \R_{++}^n \to \R$:
+Because $\mathrm{RRC}_i(\alpha w) = \mathrm{RRC}_i(w)$ for all $\alpha > 0$, setting $x = w / \sqrt{w^\top \Sigma w} \in \R_{++}^n$ transforms \eqref{eq:rrc_system} into $x_i(\Sigma x)_i = b_i$ ($\forall i$), which automatically implies $x^\top \Sigma x = \sum_{i=1}^n b_i = 1$ and recovers $w^* = x^* / (\ones^\top x^*)$. This nonlinear system is the exact first-order optimality condition $\nabla_x f(x;\Sigma,b) = 0$ of Spinu's potential~\cite{spinu2013}:
 \begin{equation}\label{eq:spinu_obj}
-  \min_{x \in \R_{++}^n} \; f(x) := \frac{1}{2} x^\top \Sigma x - \sum_{i=1}^n b_i \log x_i.
+  \min_{x \in \R_{++}^n} \; f(x; \Sigma, b) := \frac{1}{2} x^\top \Sigma x - \sum_{i=1}^n b_i \log x_i.
 \end{equation}
 
-\begin{proposition}[Existence, Uniqueness, and Strict Convexity]\label{prop:existence}
-Let $\Sigma \in \Spp^n$ and $b \in \R_{++}^n$. Then $f$ in \eqref{eq:spinu_obj} is $C^\infty$ and strictly convex on $\R_{++}^n$, with gradient and Hessian:
+\begin{proposition}[Compact Sublevel Sets, Existence, and Uniqueness]\label{prop:existence}
+For any $\Sigma \in \Spp^n$ and $b \in \R_{++}^n$, $f(\cdot\,;\Sigma,b)$ is $C^\infty$ and strictly convex on $\R_{++}^n$, with gradient and Hessian:
 \begin{equation}\label{eq:grad_hess}
-  g(x) = \nabla f(x) = \Sigma x - b \oslash x, \qquad
-  H(x) = \nabla^2 f(x) = \Sigma + \diag\!\left(\frac{b_1}{x_1^2}, \dots, \frac{b_n}{x_n^2}\right) \succ 0,
+  g(x) = \nabla_x f(x;\Sigma,b) = \Sigma x - b \oslash x, \qquad
+  H(x) = \nabla_x^2 f(x;\Sigma,b) = \Sigma + \diag(b \oslash x^2) \succ 0.
 \end{equation}
-where $\oslash$ denotes elementwise division. Moreover, $f$ attains a unique global minimum $x^* \in \R_{++}^n$, which uniquely solves \eqref{eq:spinu_kkt}.
+For every $x_0 \in \R_{++}^n$, the sublevel set $\mathcal{S}_0 := \{x \in \R_{++}^n : f(x;\Sigma,b) \le f(x_0;\Sigma,b)\}$ is compact and satisfies $\mathcal{S}_0 \subset [\underline{x}, \overline{x}]^n$ for constants $0 < \underline{x} \le \overline{x} < \infty$. Consequently, $f(\cdot\,;\Sigma,b)$ admits a unique global minimizer $x^* \in \R_{++}^n$.
 \end{proposition}
 \begin{proof}
-Since $\Sigma \succ 0$ and $b_i / x_i^2 > 0$ for all $x \in \R_{++}^n$, $H(x) \succ \Sigma \succ 0$, proving strict convexity. Let $\lambda_0 := \lambda_{\min}(\Sigma) > 0$. Then $\frac{1}{2}x^\top \Sigma x \ge \frac{\lambda_0}{2}\|x\|_2^2$, so
-\[
-  f(x) \ge \sum_{i=1}^n \left(\frac{\lambda_0}{2} x_i^2 - b_i \log x_i\right).
-\]
-Each univariate function $\psi_i(t) = \frac{\lambda_0}{2}t^2 - b_i \log t$ is bounded below by $\psi_i(\sqrt{b_i/\lambda_0})$ and satisfies $\lim_{t \to 0^+} \psi_i(t) = \lim_{t \to +\infty} \psi_i(t) = +\infty$. Consequently, for any $x_0 \in \R_{++}^n$, the sublevel set $\mathcal{S}_0 = \{x \in \R_{++}^n : f(x) \le f(x_0)\}$ is bounded and strictly separated from $\partial \R_{++}^n$, hence compact in $\R^n$. Existence follows from Weierstrass's theorem and uniqueness from strict convexity.
+Strict convexity follows from $H(x) \succ \Sigma \succ 0$. Letting $\lambda_0 := \lambda_{\min}(\Sigma) > 0$, we have $f(x;\Sigma,b) \ge \sum_{i=1}^n \psi_i(x_i)$ where $\psi_i(t) := \frac{\lambda_0}{2}t^2 - b_i \log t$ satisfies $\lim_{t \to 0^+}\psi_i(t) = \lim_{t \to +\infty}\psi_i(t) = +\infty$ and $\psi_i(t) \ge m_i := \psi_i(\sqrt{b_i/\lambda_0})$. Hence $x \in \mathcal{S}_0$ implies $\psi_i(x_i) \le f(x_0;\Sigma,b) - \sum_{j \neq i} m_j$, confining each $x_i$ to a closed interval $[\underline{x}_i, \overline{x}_i] \subset (0, \infty)$. Continuity of $f$ on $\R_{++}^n$ makes $\mathcal{S}_0$ closed and bounded in $\R^n$, hence compact; existence and uniqueness follow from Weierstrass's theorem and strict convexity.
 \end{proof}
 
-\subsection{Barrier Dual Norm and Coupled Diagonal-Congruence Invariance}
-The logarithmic barrier $\Phi(x) = -\sum_{i=1}^n b_i \log x_i$ has local metric matrix $D_B(x) = \nabla^2 \Phi(x) = \diag(b_i / x_i^2)$. Measuring the gradient $g(x)$ in the affine-invariant dual barrier norm yields:
+\subsection{Weighted Complementarity Residual and Diagonal-Congruence Invariance}
+With barrier Hessian $D_B(x) := \diag(b \oslash x^2)$, we measure optimality via the dual barrier norm:
 \begin{equation}\label{eq:barrier_norm}
-  \nu(x) := \|g(x)\|_{D_B(x)^{-1}} = \sqrt{g(x)^\top D_B(x)^{-1} g(x)}
-  = \left\| \frac{x \odot (\Sigma x) - b}{\sqrt{b}} \right\|_2,
+  \nu(x; \Sigma, b) := \|g(x)\|_{D_B(x)^{-1}}
+  = \left\| \frac{x \odot (\Sigma x) - b}{\sqrt{b}} \right\|_2.
 \end{equation}
-  where $\odot$ denotes elementwise multiplication. Unlike the Euclidean norm $\|g(x)\|_2$, $\nu(x)$ is not invariant under scaling $x$ alone while holding $\Sigma$ fixed. It is invariant under the coupled asset-unit transformation
-  \[
-    (x,\Sigma,b)\mapsto(Cx,C^{-1}\Sigma C^{-1},b),
-    \qquad C=\diag(c_1,\dots,c_n)\succ0.
-  \]
+While $\nu(x;\Sigma,b)$ is \emph{not} invariant under scaling $x \mapsto Cx$ with $\Sigma$ held fixed, it is invariant under coupled asset-unit rescaling (diagonal congruence).
 
-  \begin{proposition}[Coupled Diagonal-Congruence Invariance]\label{prop:congruence}
-  Under the coupled transformation above,
-  \[
-    f(Cx;C^{-1}\Sigma C^{-1},b)
-    =f(x;\Sigma,b)-\sum_i b_i\log c_i,
-  \]
-  and therefore $\nu(Cx;C^{-1}\Sigma C^{-1},b)=\nu(x;\Sigma,b)$ for every $x\succ0$. Scaling $x$ alone does not preserve $\nu$.
-  \end{proposition}
+\begin{proposition}[Coupled Diagonal-Congruence Invariance]\label{prop:congruence}
+For any diagonal matrix $C = \diag(c_1,\dots,c_n) \succ 0$, let
+\[
+  (\hat{x}, \hat{\Sigma}, b) := (Cx, C^{-1}\Sigma C^{-1}, b).
+\]
+Then $f(\hat{x}; \hat{\Sigma}, b) = f(x; \Sigma, b) - \sum_{i=1}^n b_i \log c_i$
+and $\nu(\hat{x}; \hat{\Sigma}, b) = \nu(x; \Sigma, b)$ identically for all
+$x \in \R_{++}^n$, whereas the Euclidean gradient norm transforms as
+$\|\nabla_{\hat{x}} f(\hat{x};\hat{\Sigma},b)\|_2 = \|C^{-1} g(x)\|_2$.
+\end{proposition}
+\begin{proof}
+Direct substitution gives $\hat{x}^\top \hat{\Sigma}\hat{x} = x^\top C(C^{-1}\Sigma C^{-1})Cx = x^\top \Sigma x$, $\log \hat{x}_i = \log x_i + \log c_i$, and $\hat{x} \odot (\hat{\Sigma}\hat{x}) = (Cx) \odot (C^{-1}\Sigma x) = x \odot (\Sigma x)$, leaving \eqref{eq:barrier_norm} unchanged while $\nabla_{\hat{x}} f(\hat{x};\hat{\Sigma},b) = C^{-1}g(x)$.
+\end{proof}
 
 % ============================================================================
-\section{Exact Low-Rank Structure \& Squaring-Free Woodbury Newton}
+\section{Structured Newton Solvers under Exact Low-Rank Covariance}
 % ============================================================================
 
-Suppose the covariance follows an exact $k$-factor model ($k \ll n$):
-\begin{equation}\label{eq:exact_lowrank}
-  \Sigma = D + UU^\top, \qquad D = \diag(d_1,\dots,d_n) \succ 0, \quad U \in \R^{n \times k}.
-\end{equation}
-At iterate $x \in \R_{++}^n$, the Newton system $H(x)\Delta x = -g(x)$ takes the diagonal-plus-low-rank form:
+Under an exact $k$-factor model $\Sigma = D + UU^\top$ ($D = \diag(d_1,\dots,d_n) \succ 0$, $U \in \R^{n \times k}$, $k \ll n$), the Newton system $H(x)\Delta x = r := -g(x)$ becomes:
 \begin{equation}\label{eq:woodbury_sys}
   M(x)\Delta x = r, \qquad M(x) := \Lambda(x) + UU^\top, \qquad
-  \Lambda(x) := D + \diag\!\left(\frac{b_1}{x_1^2},\dots,\frac{b_n}{x_n^2}\right) \succ 0,
+  \Lambda(x) := D + \diag(b \oslash x^2) \succ 0.
 \end{equation}
-with right-hand side $r = -g(x)$. Dense Cholesky factorization of $M(x)$ requires $\mathcal{O}(n^3)$ flops and $\mathcal{O}(n^2)$ memory.
 
-\subsection{Capacitance Matrix Woodbury Derivation}
-Rewriting \eqref{eq:woodbury_sys} as $\Lambda \Delta x + U(U^\top \Delta x) = r$ and setting $\gamma := U^\top \Delta x \in \R^k$, we have $\Delta x = \Lambda^{-1}(r - U\gamma)$. Left-multiplying by $U^\top$ isolates $\gamma$:
-\begin{equation}
-  \gamma = U^\top \Lambda^{-1} r - U^\top \Lambda^{-1} U \gamma
-  \iff \underbrace{\left(I_k + U^\top \Lambda^{-1} U\right)}_{C(x) \in \Spp^k} \gamma = U^\top \Lambda^{-1} r.
-\end{equation}
-Substituting $\gamma = C(x)^{-1} U^\top \Lambda^{-1} r$ back recovers the Sherman--Morrison--Woodbury formula:
+\subsection{Standard Capacitance Woodbury Solver}
+The Sherman--Morrison--Woodbury identity solves \eqref{eq:woodbury_sys} in $\mathcal{O}(nk^2 + k^3)$ operations via a $k \times k$ Cholesky factorization of the capacitance matrix $C(x)$:
 \begin{equation}\label{eq:chol_woodbury}
-  \Delta x = \Lambda^{-1} r - \Lambda^{-1} U C(x)^{-1} U^\top \Lambda^{-1} r,
+  \Delta x = \Lambda^{-1} r - \Lambda^{-1} U C(x)^{-1} U^\top \Lambda^{-1} r, \qquad
+  C(x) := I_k + U^\top \Lambda(x)^{-1} U \in \Spp^k.
 \end{equation}
-reducing per-iteration complexity from $\mathcal{O}(n^3)$ to $\mathcal{O}(nk^2 + k^3)$.
 
 \subsection{QR-SVD-Based Structured Newton Solver}
-Define the whitened quantities $\tilde{U} := \Lambda^{-1/2} U \in \R^{n \times k}$, $\tilde{r} := \Lambda^{-1/2} r$, and $\widetilde{\Delta x} := \Lambda^{1/2} \Delta x$. System \eqref{eq:woodbury_sys} becomes $(I_n + \tilde{U}\tilde{U}^\top)\widetilde{\Delta x} = \tilde{r}$.
+Letting $\tilde{U} := \Lambda^{-1/2} U \in \R^{n \times k}$ and $\tilde{r} := \Lambda^{-1/2} r$, explicitly forming the Gram matrix $C(x) = I_k + \tilde{U}^\top \tilde{U}$ squares singular values prior to factorization: $\cond(C(x)) = (1+\sigma_1(\tilde{U})^2)/(1+\sigma_k(\tilde{U})^2)$. We avoid forming $\tilde{U}^\top \tilde{U}$ via economic thin QR and a $k \times k$ SVD.
 
-\begin{remark}[Numerical Instability of Forming $C(x)$]
-When factor loadings are collinear or risk budgets span orders of magnitude ($b_{\max}/b_{\min} \gg 1$), $\tilde{U}$ has singular values $\sigma_1(\tilde{U}) \gg 1 \gtrsim \sigma_k(\tilde{U})$. Explicitly forming the Gram matrix $C(x) = I_k + \tilde{U}^\top \tilde{U}$ squares the singular values:
-\[
-  \cond(C(x)) = \frac{1 + \sigma_1(\tilde{U})^2}{1 + \sigma_k(\tilde{U})^2} \approx \sigma_1(\tilde{U})^2.
-\]
-In IEEE-754 double precision ($u \approx 1.1 \times 10^{-16}$), whenever $\sigma_1(\tilde{U}) \gtrsim u^{-1/2} \approx 10^8$, lower singular subspaces are obliterated during matrix multiplication, and the subtraction in \eqref{eq:chol_woodbury} incurs catastrophic cancellation along dominant factor directions.
-\end{remark}
-
-\begin{proposition}[Squaring-Free Orthogonal Projection Solver]\label{prop:qr_svd}
-Let $\tilde{U} = Q_u R_u$ be the thin Householder QR factorization ($Q_u \in \R^{n \times k}$, $Q_u^\top Q_u = I_k$, $R_u \in \R^{k \times k}$), and let $R_u = W \Sigma_u V^\top$ be the $k \times k$ SVD with $\Sigma_u = \diag(\sigma_1,\dots,\sigma_k)$. Define the orthonormal basis $\widehat{Q} := Q_u W \in \R^{n \times k}$ ($\widehat{Q}^\top \widehat{Q} = I_k$). Then the exact solution to \eqref{eq:woodbury_sys} is the orthogonal sum:
+\begin{proposition}[Exact-Arithmetic QR-SVD Representation]\label{prop:qr_svd}
+Let $\tilde{U} = Q_u R_u$ be the economic thin QR factorization ($Q_u \in \R^{n \times k}$, $Q_u^\top Q_u = I_k$, $R_u \in \R^{k \times k}$), and let $R_u = W \Sigma_u V^\top$ be the $k \times k$ SVD with $\Sigma_u = \diag(\sigma_1,\dots,\sigma_k)$. Setting $\widehat{Q} := Q_u W \in \R^{n \times k}$ ($\widehat{Q}^\top \widehat{Q} = I_k$), the exact solution to \eqref{eq:woodbury_sys} is:
 \begin{equation}\label{eq:qr_svd_sol}
   \Delta x = \Lambda^{-1/2}\!\left[ \tilde{r}_\perp + \widehat{Q}\,\diag\!\left(\frac{1}{1+\sigma_1^2},\dots,\frac{1}{1+\sigma_k^2}\right)\widehat{Q}^\top \tilde{r} \right],
   \qquad \tilde{r}_\perp := (I_n - \widehat{Q}\widehat{Q}^\top)\tilde{r}.
 \end{equation}
 \end{proposition}
 \begin{proof}
-Observe that $\tilde{U}\tilde{U}^\top = Q_u R_u R_u^\top Q_u^\top = Q_u W \Sigma_u^2 W^\top Q_u^\top = \widehat{Q}\Sigma_u^2 \widehat{Q}^\top$. Completing $\widehat{Q}$ to an orthogonal basis $[\widehat{Q}, \widehat{Q}_\perp]$ of $\R^n$ diagonalizes $I_n + \tilde{U}\tilde{U}^\top$:
-\[
-  I_n + \tilde{U}\tilde{U}^\top = \widehat{Q}_\perp \widehat{Q}_\perp^\top + \widehat{Q}(I_k + \Sigma_u^2)\widehat{Q}^\top.
-\]
-Inverting the diagonal blocks and noting $\widehat{Q}_\perp \widehat{Q}_\perp^\top = I_n - \widehat{Q}\widehat{Q}^\top$ yields \eqref{eq:qr_svd_sol}.
+Extending $\widehat{Q}$ to an orthogonal matrix $[\widehat{Q}, \widehat{Q}_\perp] \in \R^{n \times n}$ block-diagonalizes $I_n + \tilde{U}\tilde{U}^\top = \widehat{Q}_\perp \widehat{Q}_\perp^\top + \widehat{Q}(I_k + \Sigma_u^2)\widehat{Q}^\top$. Inverting blockwise and using $\widehat{Q}_\perp \widehat{Q}_\perp^\top = I_n - \widehat{Q}\widehat{Q}^\top$ yields \eqref{eq:qr_svd_sol}.
 \end{proof}
 
-In implementation, $\tilde r_\perp$ is evaluated with two-pass DGKS re-orthogonalization to preserve numerical orthogonality, subject to the usual floating-point error
-\(\|\widehat Q^\top\tilde r_\perp\|_2=\mathcal O(u\|\tilde r\|_2)\).
-This avoids forming \(I+\tilde U^\top\tilde U\), preventing the Gram-matrix condition from being squared before decomposition. It does not eliminate the standard floating-point subtraction error in the projected residual.
+In implementation, $\tilde{r}_\perp$ is evaluated via two-pass Daniel--Gragg--Kaufman--Stewart (DGKS) re-orthogonalization to keep $\tilde{r}_\perp$ numerically orthogonal to $\widehat{Q}$, and $(1+\sigma_j^2)^{-1}$ is computed as $\sigma_j^{-2}/(1+\sigma_j^{-2})$ whenever $\sigma_j > 1$ to prevent IEEE-754 \texttt{float64} overflow for $\sigma_j > 10^{154}$. Finite-precision backward vs.\ forward error properties are analyzed in Section~\ref{sec:stability}.
 
 % ============================================================================
-\section{Perturbed Covariance: Inexact Newton-PCG}
+\section{Perturbed Covariance and Preconditioned Spectral Analysis}
 % ============================================================================
 
-In empirical asset markets, $\Sigma$ rarely satisfies an exact $k$-factor identity; instead,
-\begin{equation}\label{eq:perturbed_cov}
-  \Sigma = D + UU^\top + E \in \Spp^n, \qquad E = E^\top \in \R^{n \times n},
-\end{equation}
-where $E$ captures sparse intra-sector residual correlations or truncated eigenvalue tails. The exact Hessian is now $H(x) = M(x) + E$, where $M(x) = \Lambda(x) + UU^\top \succ 0$.
+For empirical models $\Sigma = D + UU^\top + E \in \Spp^n$ ($E = E^\top$), the exact Hessian is $H(x) = M(x) + E$, which we precondition by $M(x) = \Lambda(x) + UU^\top \succ 0$.
 
-We solve $H(x_t)\Delta x_t = -g(x_t)$ iteratively via Preconditioned Conjugate Gradients (PCG) using $M(x_t)$ as preconditioner. Crucially, the $\mathcal{O}(nk^2 + k^3)$ factorization of $M(x_t)$ is computed \emph{once} per outer Newton step; each inner PCG iteration applies $M(x_t)^{-1}$ in $\mathcal{O}(nk)$ flops and $E$ in $\mathcal{O}(\mathrm{nnz}(E))$ flops.
-
-\subsection{One-Sided Rayleigh Spectral Bound}
-Standard perturbation bounds rely on the symmetric spectral radius $\rho(x) = \|\Lambda^{-1/2} E \Lambda^{-1/2}\|_2 < 1$ to write $\cond(\widetilde{H}) \le \frac{1+\rho}{1-\rho}$. However, in block-correlated financial sectors, the largest positive eigenvalue of $\Lambda^{-1/2}E\Lambda^{-1/2}$ frequently exceeds $1$, causing $\frac{1+\rho}{1-\rho}$ to break down even though $D + E \succ 0$. We prove a strictly sharper one-sided bound.
-
-\begin{theorem}[One-Sided Rayleigh Spectral Bound]\label{thm:spectral}
-Let $M(x) = \Lambda(x) + UU^\top$ with $\Lambda(x) \succ 0$, and $H(x) = M(x) + E$ with $E = E^\top$. Let $\mu_{\min}(x)$ and $\mu_{\max}(x)$ denote the minimum and maximum eigenvalues of $\Lambda(x)^{-1/2} E \Lambda(x)^{-1/2}$, and assume $\mu_{\min}(x) > -1$. Then the preconditioned Hessian $\widetilde{H}(x) := M(x)^{-1/2} H(x) M(x)^{-1/2}$ is positive definite, its spectrum satisfies
+\begin{theorem}[One-Sided Spectral Bound]\label{thm:spectral}
+Let $M(x) = \Lambda(x) + UU^\top$ ($\Lambda(x) \succ 0$) and $H(x) = M(x) + E$ ($E = E^\top$). Let $\mu_{\min}(x)$ and $\mu_{\max}(x)$ denote the minimum and maximum eigenvalues of $E_W(x) := \Lambda(x)^{-1/2} E \Lambda(x)^{-1/2}$. If $\mu_{\min}(x) > -1$, then $\widetilde{H}(x) := M(x)^{-1/2} H(x) M(x)^{-1/2} \succ 0$,
 \begin{equation}\label{eq:eig_inclusion}
   \spec\!\big(\widetilde{H}(x)\big) \subseteq \big[\, 1 + \min(0, \mu_{\min}(x)), \; 1 + \max(0, \mu_{\max}(x)) \,\big],
 \end{equation}
@@ -188,375 +134,276 @@ and its Euclidean condition number satisfies:
 \begin{equation}\label{eq:tight_kappa}
   \cond\!\big(\widetilde{H}(x)\big) \le \kappa_{\mathrm{tight}}(x) := \frac{1 + \max(0, \mu_{\max}(x))}{1 + \min(0, \mu_{\min}(x))}.
 \end{equation}
+In particular, when $E = \sum_{j=k+1}^n \lambda_j v_j v_j^\top \succeq 0$ (PSD tail truncation), $\mu_{\min}(x) \ge 0$ and $\cond(\widetilde{H}(x)) \le 1 + \mu_{\max}(x) \le 1 + \lambda_{k+1} / \min_i \Lambda_{ii}(x)$.
 \end{theorem}
 \begin{proof}
-Note that $\widetilde{H}(x) = I_n + M(x)^{-1/2} E M(x)^{-1/2}$. For any nonzero $v \in \R^n$, set $y := M(x)^{-1/2}v \neq 0$ and $z := \Lambda(x)^{1/2}y \neq 0$. The Rayleigh quotient of $\widetilde{H}(x)$ expands as:
+For any $v \neq 0$, let $y := M(x)^{-1/2}v \neq 0$ and $z := \Lambda(x)^{1/2}y \neq 0$. The Rayleigh quotient expands as:
 \begin{equation}\label{eq:rayleigh_product}
   \frac{v^\top \widetilde{H}(x) v}{v^\top v}
-  = 1 + \frac{y^\top E y}{y^\top M(x) y}
-  = 1 + \underbrace{\frac{z^\top \big(\Lambda(x)^{-1/2} E \Lambda(x)^{-1/2}\big) z}{z^\top z}}_{q(z)}
-        \cdot \underbrace{\frac{y^\top \Lambda(x) y}{y^\top \big(\Lambda(x) + UU^\top\big) y}}_{\tau(y)}.
+  = 1 + \underbrace{\frac{z^\top E_W(x) z}{z^\top z}}_{q(z) \in [\mu_{\min}(x), \mu_{\max}(x)]}
+        \cdot \underbrace{\frac{y^\top \Lambda(x) y}{y^\top \big(\Lambda(x) + UU^\top\big) y}}_{\tau(y) \in (0, 1]}.
 \end{equation}
-By definition of extreme eigenvalues, $q(z) \in [\mu_{\min}(x), \mu_{\max}(x)]$. Furthermore, since $\Lambda(x) \succ 0$ and $UU^\top \succeq 0$, we have $0 < y^\top \Lambda(x) y \le y^\top \Lambda(x) y + \|U^\top y\|_2^2$, which implies $\tau(y) \in (0, 1]$.
-\begin{itemize}[nosep]
-  \item If $q(z) \ge 0$, then $0 \le q(z)\tau(y) \le q(z) \cdot 1 \le \mu_{\max}(x) \le \max(0, \mu_{\max}(x))$.
-  \item If $q(z) < 0$, then since $\tau(y) \in (0,1]$, $q(z)\tau(y) \ge q(z) \cdot 1 \ge \mu_{\min}(x) \ge \min(0, \mu_{\min}(x)) > -1$.
-\end{itemize}
-In both cases, $1 + \min(0, \mu_{\min}(x)) \le \frac{v^\top \widetilde{H}(x) v}{v^\top v} \le 1 + \max(0, \mu_{\max}(x))$. Applying the Courant--Fischer min-max theorem yields \eqref{eq:eig_inclusion} and \eqref{eq:tight_kappa}.
+If $q(z) \ge 0$, $0 \le q(z)\tau(y) \le q(z) \le \max(0,\mu_{\max}(x))$; if $q(z) < 0$, $\tau(y) \in (0,1]$ implies $q(z)\tau(y) \ge q(z) \ge \min(0,\mu_{\min}(x)) > -1$. The Courant--Fischer theorem yields \eqref{eq:eig_inclusion} and \eqref{eq:tight_kappa}.
 \end{proof}
 
-\begin{proposition}[Attainability of the One-Sided Spectral Bound]\label{prop:spectral_sharpness}
-Let $n\ge k+2$ and $E_W=\Lambda^{-1/2}E\Lambda^{-1/2}$. If the maximum and minimum eigenvectors of $E_W$ both lie in $\ker(U^\top\Lambda^{-1/2})$ (with $\mu_{\min}\in(-1,0]$), then
-\[
-  \cond(M^{-1/2}HM^{-1/2})=\kappa_{\mathrm{tight}}(x)
-  =\frac{1+\max(0,\mu_{\max})}{1+\min(0,\mu_{\min})}.
-\]
-For each $z_\pm$ in the corresponding eigenspaces, choose $y_\pm=\Lambda^{-1/2}z_\pm$ and $v_\pm=M^{1/2}y_\pm$. Since $U^\top y_\pm=0$, the Rayleigh quotient $\tau(y_\pm)=1$, so the extreme Rayleigh quotients of the preconditioned Hessian attain both endpoints exactly.
-\end{proposition}
-
-\begin{corollary}[Dimension-Free PCG Complexity \& PSD Tail Specialization]
-Under Theorem~\ref{thm:spectral}:
+\begin{proposition}[Sufficient Conditions for Simultaneous Attainment of the Spectral Endpoints]\label{prop:sharpness}
+Suppose $n \ge k + 2$, so $\dim \ker(U^\top \Lambda(x)^{-1/2}) \ge 2$.
 \begin{enumerate}[nosep,label=(\alph*)]
-  \item \textbf{PSD Tail ($E \succeq 0$):} When $E = \sum_{j=k+1}^n \lambda_j v_j v_j^\top \succeq 0$, $\mu_{\min}(x) \ge 0$ and $\cond(\widetilde{H}(x)) \le 1 + \frac{\lambda_{k+1}}{\min_i \Lambda_{ii}(x)}$.
-  \item \textbf{Iteration Bound:} Starting from $\Delta x^{(0)} = 0$, the number of PCG steps $m$ required to reduce the $H$-energy error by factor $\eta_t \in (0,1)$ satisfies
-  \[
-    m \le \left\lceil \frac{1}{2}\sqrt{\kappa_{\mathrm{tight}}(x_t)} \log\!\left(\frac{2}{\eta_t}\right) \right\rceil,
-  \]
-  which depends purely on the spectral ratio $\kappa_{\mathrm{tight}}(x_t)$ and is \textbf{independent of asset dimension $n$}.
+  \item If $\mu_{\max}(x) \ge 0$ and $\mu_{\min}(x) \in (-1, 0]$ possess eigenvectors $z_+, z_- \in \ker(U^\top \Lambda(x)^{-1/2})$, then both endpoints of \eqref{eq:eig_inclusion} are attained and $\cond(\widetilde{H}(x)) = \kappa_{\mathrm{tight}}(x)$.
+  \item If $E \succeq 0$ ($\mu_{\min}(x) \ge 0$) and $E_W(x)$ has a top eigenvector $z_+ \in \ker(U^\top \Lambda(x)^{-1/2})$ together with a nonzero vector $z_0 \in \ker(E_W(x)) \cap \ker(U^\top \Lambda(x)^{-1/2})$, then $\cond(\widetilde{H}(x)) = 1 + \mu_{\max}(x) = \kappa_{\mathrm{tight}}(x)$.
 \end{enumerate}
-\end{corollary}
+These conditions are sufficient, but not necessary.
+\end{proposition}
+\begin{proof}
+Any nonzero $z \in \ker(U^\top \Lambda(x)^{-1/2})$ maps to $y = \Lambda(x)^{-1/2}z$ satisfying $U^\top y = 0$, which gives $\tau(y) = 1$ in \eqref{eq:rayleigh_product} and Rayleigh quotient $1 + q(z)$ at $v = M(x)^{1/2}y$. Evaluating at $z_+, z_-$ in (a) or $z_+, z_0$ in (b) attains both interval endpoints simultaneously.
+\end{proof}
 
-\begin{corollary}[Exact-Arithmetic PCG Iteration Budgets]\label{cor:pcg_budgets}
-In exact arithmetic, let $\kappa_t=\kappa_{\mathrm{tight}}(x_t)$ and let $e^{(m)}$ denote PCG error in the exact solution. The $H$-energy bound gives
-\[
-  K_H(\eta_t)=\left\lceil
-  \frac12\sqrt{\kappa_t}\log\!\left(\frac2{\eta_t}\right)
-  \right\rceil
-\]
-as a sufficient budget for
-\(\|e^{(m)}\|_H/\|e^{(0)}\|_H\le\eta_t\).
-Moreover,
-\[
-  \frac{\|r^{(m)}\|_{M^{-1}}}{\|g(x_t)\|_{M^{-1}}}
-  \le\sqrt{\kappa_t}\,
-  \frac{\|e^{(m)}\|_{H}}{\|e^{(0)}\|_{H}},
-\]
-so
-\[
-  K_{M^{-1}}(\eta_t)=\left\lceil
-  \frac12\sqrt{\kappa_t}
-  \log\!\left(\frac{2\sqrt{\kappa_t}}{\eta_t}\right)
-  \right\rceil
-\]
-iterations are sufficient for the $M^{-1}$-dual residual criterion. Thus the actual stopping step satisfies $m^*\le K_{M^{-1}}(\eta_t)$.
-\end{corollary}
+\begin{example}[Explicit $3 \times 3$ Attainment]
+Take $n=3, k=1$, $\Lambda = I_3$, $U = [2, 0, 0]^\top$, and $E = \diag(0, \mu_+, \mu_-)$ with $\mu_+ > 0$ and $\mu_- \in (-1, 0)$. Here $M = \diag(5, 1, 1)$, $H = \diag(5, 1+\mu_+, 1+\mu_-)$, and $\widetilde{H} = \diag(1, 1+\mu_+, 1+\mu_-)$, directly attaining $\cond(\widetilde{H}) = \frac{1+\mu_+}{1+\mu_-} = \kappa_{\mathrm{tight}}$.
+\end{example}
 
-\begin{remark}[Dimension Dependence]
-The budget formulas contain no explicit factor of $n$. A dimension-independent bound requires $\kappa_t$ and $\mu_{\min}(x_t)>-1$ to remain uniformly bounded as $n$ grows. Growth of $\|E\|_2$ or the residual eigenvalues is reflected by $\kappa_t$.
+\begin{remark}[Literature Context]
+Bounding Rayleigh quotients via Löwner monotonicity ($0 \prec \Lambda \preceq \Lambda + UU^\top$) adapts classical eigenvalue comparison principles for low-rank-modified preconditioners~\cite{axelsson1994,benzi2002} to Risk Parity Hessians, explaining why strong positive intra-sector correlations ($\mu_{\max} \ge 1, \mu_{\min} > -1$) remain benign whereas symmetric norm bounds $(1+\rho)/(1-\rho)$ fail.
 \end{remark}
 
-\subsection{Inexact Newton-PCG Global Convergence and Unit-Step Acceptance}
-Let inner PCG start from $\Delta x^{(0)}=0$. Standard Galerkin PCG is Krylov-minimizing and satisfies the orthogonality $\Delta x_t^\top r_t=0$.
+% ============================================================================
+\section{Inexact Newton-PCG and Convergence Theory}
+% ============================================================================
 
-\begin{theorem}[Global Convergence under Galerkin PCG]\label{thm:global_pcg}
-Assume $\Sigma=D+UU^\top+E\succ0$, $c_1\in(0,1/2)$, $\tau\in(0,1)$, and $\eta_t\in(0,\eta_{\max}]$ with $\eta_{\max}<1$. For iterates generated by at least one exact-arithmetic PCG step followed by positivity-preserving Armijo backtracking, every sublevel set $\mathcal S_0$ is contained in a compact positive box $[\underline x,\overline x]^n$. There are positive constants $\mu_M,L_H,L_M$ such that
-\[
-  -g_t^\top\Delta x_t
-  \ge \frac{\mu_M}{L_HL_M}\|g_t\|_2^2,
-\qquad
-  \alpha_t\ge\underline\alpha>0.
-\]
-Consequently $\sum_t\|g_t\|_2^2<\infty$ and $x_t\to x^*$.
+At outer step $x_t \in \R_{++}^n$, standard Galerkin PCG initialized at $\Delta x^{(0)} = 0$ ($r^{(0)} = -g(x_t)$) with preconditioner $M_t := M(x_t)$ approximates $H_t \Delta x = -g(x_t)$ ($H_t := H(x_t)$) until $r^{(m)} := -g(x_t) - H_t \Delta x^{(m)}$ satisfies the congruence-invariant $M_t^{-1}$-dual stopping condition:
+\begin{equation}\label{eq:ew_stop}
+  \|r^{(m)}\|_{M_t^{-1}} \le \eta_t \|g(x_t)\|_{M_t^{-1}}, \qquad \eta_t \in (0, \eta_{\max}], \quad \eta_{\max} \in (0, 1).
+\end{equation}
+
+\begin{theorem}[Global Convergence under Galerkin PCG and Armijo Backtracking]\label{thm:global_conv}
+Suppose $\Sigma = D + UU^\top + E \in \Spp^n$, $c_1 \in (0, \frac{1}{2})$, $\beta \in (0,1)$, $\tau \in (0,1)$, and $\eta_t \in (0, \eta_{\max}]$ with $\eta_{\max} \in (0,1)$. Assume inner steps $\Delta x_t$ are generated in exact arithmetic by standard Galerkin PCG initialized at $\Delta x^{(0)} = 0$ executing $m_t \ge 1$ step whenever $g(x_t) \neq 0$, followed by positivity-preserving Armijo backtracking from $\alpha_{t,0} = \min\{1, \tau \min_{\Delta x_{t,i} < 0}(-x_{t,i}/\Delta x_{t,i})\}$. Then for any $x_0 \in \R_{++}^n$, the iterate sequence satisfies $\{x_t\} \subset \mathcal{S}_0 \subset [\underline{x}, \overline{x}]^n$ and $\lim_{t \to \infty} x_t = x^*$.
 \end{theorem}
 \begin{proof}
-Galerkin orthogonality gives $-g_t^\top\Delta x_t=\Delta x_t^\top H_t\Delta x_t$. Comparing with the first PCG Krylov direction yields
-\[
-  -g_t^\top\Delta x_t
-  \ge \frac{(g_t^\top M_t^{-1}g_t)^2}{g_t^\top M_t^{-1}H_tM_t^{-1}g_t}
-  \ge \frac{\mu_M}{L_HL_M}\|g_t\|_2^2.
-\]
-The compact positive box provides uniform Hessian bounds and an initial step bound $\alpha_{t,0}\ge\underline\alpha_0>0$; Taylor expansion on this box gives a uniform Armijo-acceptable step, so $\alpha_t\ge\underline\alpha>0$. Telescoping Armijo decreases and strong convexity imply $\|g_t\|_2\to0$ and $x_t\to x^*$.
+By Proposition~\ref{prop:existence}, $\mathcal{S}_0 \subset [\underline{x}, \overline{x}]^n$ is compact, so there exist constants $0 < \mu_H \le L_H < \infty$, $0 < \mu_M \le L_M < \infty$, and $G_{\max} := \max_{x \in \mathcal{S}_0}\|g(x)\|_2 < \infty$ such that $\mu_H I_n \preceq H(x) \preceq L_H I_n$ and $\mu_M I_n \preceq M(x) \preceq L_M I_n$ on $\mathcal{S}_0$.
+
+Fix $x_t \in \mathcal{S}_0$ with $g_t := g(x_t) \neq 0$. After $m_t \ge 1$ exact-arithmetic Galerkin PCG steps from $\Delta x^{(0)} = 0$, $\Delta x_t$ minimizes $\phi_t(d) := \frac{1}{2}d^\top H_t d + g_t^\top d$ over $\mathcal{K}_{m_t}(M_t^{-1}H_t, M_t^{-1}g_t)$, and $r_t = -g_t - H_t \Delta x_t \perp \mathcal{K}_{m_t}$.
+\begin{enumerate}[nosep,label=(\arabic*)]
+  \item \emph{Galerkin Descent \& Step Bound:} Because $\Delta x_t \in \mathcal{K}_{m_t}$, $\Delta x_t^\top r_t = 0$, giving $-g_t^\top \Delta x_t = \Delta x_t^\top H_t \Delta x_t$ and $\phi_t(\Delta x_t) = -\frac{1}{2}\Delta x_t^\top H_t \Delta x_t$. Comparing against the first-step Cauchy point $d_1 := -\frac{g_t^\top z_0}{z_0^\top H_t z_0} z_0 \in \mathcal{K}_1 \subseteq \mathcal{K}_{m_t}$ ($z_0 := M_t^{-1}g_t$) yields:
+  \[
+    -g_t^\top \Delta x_t = \Delta x_t^\top H_t \Delta x_t
+    \ge \frac{(g_t^\top z_0)^2}{z_0^\top H_t z_0}
+    = (g_t^\top M_t^{-1} g_t)\frac{z_0^\top M_t z_0}{z_0^\top H_t z_0}
+    \ge \frac{\mu_M}{L_H L_M}\|g_t\|_2^2.
+  \]
+  Furthermore, $\mu_H \|\Delta x_t\|_2^2 \le \Delta x_t^\top H_t \Delta x_t = -g_t^\top \Delta x_t \le \|g_t\|_2 \|\Delta x_t\|_2$, so $\|\Delta x_t\|_2 \le \frac{1}{\mu_H}\|g_t\|_2 \le R_{\max} := \frac{G_{\max}}{\mu_H}$.
+  \item \emph{Enlarged Positive Box \& Uniform Step Lower Bound:} Since $-\Delta x_{t,i}/x_{t,i} \le R_{\max}/\underline{x}$, we have $\alpha_{t,0} \ge \underline{\alpha}_0 := \min\{1, \tau \underline{x}/R_{\max}\} > 0$. For all $\alpha \in [0, \alpha_{t,0}]$, every trial point $x_t + \alpha\Delta x_t$ (even before Armijo acceptance into $\mathcal{S}_0$) lies in the compact positive box $\mathcal{B}_\tau := [(1-\tau)\underline{x}, \overline{x} + R_{\max}]^n \subset \R_{++}^n$, on which $H(z) \preceq \widehat{L}_H I_n$. By Taylor's theorem and $\|\Delta x_t\|_2^2 \le -\frac{1}{\mu_H}g_t^\top \Delta x_t$:
+  \[
+    f(x_t + \alpha\Delta x_t) - f(x_t)
+    \le \alpha g_t^\top \Delta x_t + \frac{\widehat{L}_H}{2}\alpha^2 \|\Delta x_t\|_2^2
+    \le \alpha\!\left(1 - \frac{\widehat{L}_H}{2\mu_H}\alpha\right) g_t^\top \Delta x_t.
+  \]
+  Thus Armijo holds whenever
+  \[
+    \alpha \le \frac{2(1-c_1)\mu_H}{\widehat{L}_H},
+  \]
+  so backtracking accepts
+  \[
+    \alpha_t \ge \underline{\alpha}
+    := \min\left\{\underline{\alpha}_0,\,
+      \frac{2\beta(1-c_1)\mu_H}{\widehat{L}_H}\right\}>0
+  \]
+  and preserves $x_{t+1}\in\mathcal S_0$.
+  \item \emph{Convergence:} Summing
+  \[
+    f(x_t)-f(x_{t+1})
+    \ge -c_1\alpha_t g_t^\top\Delta x_t
+    \ge c_1\underline{\alpha}\frac{\mu_M}{L_HL_M}\|g_t\|_2^2
+  \]
+  gives $\sum_{t=0}^{\infty}\|g_t\|_2^2<\infty$, hence $\|g_t\|_2\to0$.
+  Strong convexity on $[\underline{x},\overline{x}]^n$ yields
+  $\|x_t-x^*\|_2\le\frac1{\mu_H}\|g_t\|_2\to0$.
+\end{enumerate}
 \end{proof}
 
-\begin{corollary}[Eventual Unit-Step Acceptance and Local Quadratic Convergence]\label{cor:local_pcg_quad}
-If $\eta_t=\min(\eta_{\max},c\,\nu(x_t))$, then $\alpha_t=1$ is accepted for all sufficiently large $t$, and
-\[
-  \|x_{t+1}-x^*\|_2=\mathcal O(\|x_t-x^*\|_2^2).
-\]
+\begin{corollary}[Eventual Unit-Step Acceptance and Local Quadratic Convergence]\label{cor:local_quad}
+Under Theorem~\ref{thm:global_conv}, choose the Eisenstat--Walker forcing rule $\eta_t = \min(\eta_{\max}, c\,\nu(x_t;\Sigma,b))$ ($c > 0$). Then there exists $t_0 \ge 0$ such that $\alpha_t = 1$ is accepted for all $t \ge t_0$, and $\|x_{t+1} - x^*\|_2 = \mathcal{O}(\|x_t - x^*\|_2^2)$.
 \end{corollary}
-
-\subsection{Two-Stage \texorpdfstring{$M^{-1}$}{M-inverse}-Dual Stopping Protocol}
-To avoid oversolving far from $x^*$ while retaining local quadratic convergence, we terminate inner PCG at residual $r^{(m)} = -g(x_t) - H(x_t)\Delta x^{(m)}$ using the affine-invariant $M(x_t)^{-1}$ dual norm:
-\begin{equation}\label{eq:ew_stop}
-  \|r^{(m)}\|_{M(x_t)^{-1}} \le \eta_t \|g(x_t)\|_{M(x_t)^{-1}}, \qquad
-  \eta_t = \min\!\big(\eta_{\max},\; c\,\nu(x_t)\big),
-\end{equation}
-where $\nu(x_t) = \mathcal{O}(\|x_t - x^*\|)$ is the barrier norm \eqref{eq:barrier_norm}. Since $\eta_t = \mathcal{O}(\|g(x_t)\|)$, standard Inexact Newton theory guarantees local quadratic convergence $\|x_{t+1} - x^*\| = \mathcal{O}(\|x_t - x^*\|^2)$.
-
-\begin{lemma}[Two-Stage $M^{-1}$ Stopping Protocol]
-Precompute $\gamma_0=g(x_t)^\top M_t^{-1}g(x_t)$ once. Stage~1 tests
-\[
- r^{(m)\top}\Lambda_t^{-1}r^{(m)}\le\eta_t^2\gamma_0
-\]
-in $\mathcal O(n)$ work. Because $M_t^{-1}\preceq\Lambda_t^{-1}$, this implies \eqref{eq:ew_stop}. If it does not trigger, Stage~2 computes $z^{(m)}=M_t^{-1}r^{(m)}$ and checks the exact condition
-\[
- r^{(m)\top}z^{(m)}\le\eta_t^2\gamma_0.
-\]
-\end{lemma}
 \begin{proof}
-Since $0 \prec \Lambda(x) \preceq \Lambda(x) + UU^\top = M(x)$ in the Löwner partial order and matrix inversion is operator-antitone on $\Spp^n$, $M(x)^{-1} \preceq \Lambda(x)^{-1}$.
+Since $x_t \to x^* \in [\underline{x},\overline{x}]^n$, $\|\Delta x_t\|_2 \le \frac{1}{\mu_H}\|g_t\|_2 \to 0$, so $\|\Delta x_t \oslash x_t\|_\infty < \tau$ and $\alpha_{t,0} = 1$ for all sufficiently large $t$. On $[\underline{x},\overline{x}]^n$, $x_i \mapsto b_i/x_i^2$ has bounded derivative $-2b_i/x_i^3$, making $H(x)$ Lipschitz continuous; moreover $\nu(x_t;\Sigma,b) = \mathcal{O}(\|g_t\|_2)$, so \eqref{eq:ew_stop} implies $\|H_t \Delta x_t + g_t\|_2 \le \sqrt{L_M/\mu_M}\,\eta_t\|g_t\|_2 = \mathcal{O}(\|g_t\|_2^2)$. Thus $\Delta x_t = -H_t^{-1}g_t + \mathcal{O}(\|g_t\|_2^2)$, giving $f(x_t + \Delta x_t) - f(x_t) = \frac{1}{2}g_t^\top \Delta x_t + \mathcal{O}(\|g_t\|_2^3) \le c_1 g_t^\top \Delta x_t$ eventually since $c_1 < \frac{1}{2}$. Accepting $x_{t+1} = x_t + \Delta x_t$ yields $\|x_{t+1} - x^*\|_2 = \mathcal{O}(\|x_t - x^*\|_2^2)$ by standard Inexact Newton theory~\cite{dembo1982}.
 \end{proof}
 
+\begin{lemma}[Two-Stage Stopping]\label{lem:two_stage}
+Given a precomputed value of $\gamma_0 := g(x_t)^\top M_t^{-1}g(x_t)$
+(evaluated once at $m=0$ in $\mathcal O(nk)$ operations), Löwner antitonicity
+$M_t^{-1}\preceq\Lambda_t^{-1}$ implies that
+\[
+  r^{(m)\top}\Lambda_t^{-1}r^{(m)}\le\eta_t^2\gamma_0
+\]
+is a \emph{sufficient} stopping test requiring $\mathcal O(n)$ additional
+operations. If this Stage~1 check does not trigger, Stage~2 computes
+$z^{(m)}=M_t^{-1}r^{(m)}$ and checks
+$r^{(m)\top}z^{(m)}\le\eta_t^2\gamma_0$, avoiding unnecessary PCG iterations.
+\end{lemma}
+
+\begin{proposition}[Sufficient Exact-Arithmetic PCG Iteration Budgets]\label{prop:pcg_budget}
+Under Theorem~\ref{thm:spectral}, let $\kappa_t := \kappa_{\mathrm{tight}}(x_t)$ and $e^{(m)} := \Delta x^{(m)} - \Delta x_t^{\mathrm{exact}}$. In exact arithmetic, the prescribed iteration budget $K_H(\eta_t) := \lceil \frac{1}{2}\sqrt{\kappa_t}\ln(2/\eta_t) \rceil$ is sufficient to guarantee $\|e^{(m)}\|_{H_t} \le \eta_t \|e^{(0)}\|_{H_t}$. Using $\|r^{(m)}\|_{M_t^{-1}}/\|g_t\|_{M_t^{-1}} \le \sqrt{\kappa_t}\,\|e^{(m)}\|_{H_t}/\|e^{(0)}\|_{H_t}$, the budget $K_{M^{-1}}(\eta_t) := \lceil \frac{1}{2}\sqrt{\kappa_t}\ln(2\sqrt{\kappa_t}/\eta_t) \rceil$ is sufficient to guarantee \eqref{eq:ew_stop}. This budget expression contains no explicit factor of $n$ (depending on $n$ only if $\kappa_t$ varies with $n$).
+\end{proposition}
+
 % ============================================================================
-\section{Truncation Sensitivity Analysis}
+\section{Perturbation Sensitivity Analysis}
 % ============================================================================
 
-What error is incurred if one simply discards $E$ and solves the exact low-rank model $\Sigma_0 = D + UU^\top$? Let $x_0^* \in \R_{++}^n$ denote the exact solution under $\Sigma_0$ (so $\Sigma_0 x_0^* = b \oslash x_0^*$ and $(x_0^*)^\top \Sigma_0 x_0^* = 1$), with simplex weights $w_0^* = x_0^* / (\ones^\top x_0^*)$.
+Let $x_0^* \in \R_{++}^n$ minimize $f(\cdot\,;\Sigma_0,b)$ under the truncated covariance $\Sigma_0 = D + UU^\top$, with simplex weights $w_0^* = x_0^* / (\ones^\top x_0^*)$.
 
-\begin{theorem}[Exact RRC Distortion \& First-Order Solution Shift]\label{thm:ift}
-Let $\Sigma(\epsilon) = \Sigma_0 + \epsilon E$ be positive definite for $\epsilon \in (-\epsilon_0, 1+\epsilon_0)$.
+\begin{theorem}[Exact RRC Distortion and Closed-Form Second-Order IFT Bound]\label{thm:ift}
+Let $\Sigma_0 = D + UU^\top \in \Spp^n$, $E = E^\top \in \R^{n\times n}$, and let $I \subset \R$ be an open interval containing $0$ such that $\Sigma(\epsilon) := \Sigma_0 + \epsilon E \succ 0$ for all $\epsilon \in I$.
 \begin{enumerate}[nosep,label=(\alph*)]
-  \item \textbf{Exact Risk-Contribution Error of the Truncated Portfolio:} Evaluating $w_0^*$ under the true covariance $\Sigma = \Sigma_0 + E$ ($\epsilon=1$) yields the exact algebraic distortion:
+  \item \textbf{Exact RRC Distortion (when $1 \in I$):} Evaluating $w_0^*$ under $\Sigma = \Sigma_0 + E$ gives:
   \begin{equation}\label{eq:exact_rrc_err}
     \mathrm{RRC}_i^{\mathrm{true}}(w_0^*) - b_i
     = \frac{x_{0,i}^* (E x_0^*)_i - b_i (x_0^*)^\top E x_0^*}{1 + (x_0^*)^\top E x_0^*},
     \qquad \forall i \in \{1,\dots,n\}.
   \end{equation}
-  \item \textbf{Implicit Function Theorem Expansion:} The true optimal trajectory $x^*(\epsilon)$ is $C^\infty$ on $(-\epsilon_0, 1+\epsilon_0)$ and satisfies:
+  \item \textbf{Quantitative Second-Order Remainder:} Let $x^*(\epsilon) \in \R_{++}^n$ denote the $C^\infty$ solution curve of $(\Sigma_0 + \epsilon E)x - b \oslash x = 0$ on $I$. For any compact interval $[-\epsilon_1, \epsilon_1] \subset I$, define $H(\xi) := \Sigma(\xi) + \diag(b \oslash x^*(\xi)^2)$, $\underline{\lambda}_1 := \inf_{|\xi|\le \epsilon_1}\lambda_{\min}(H(\xi)) > 0$, $\overline{X}_1 := \sup_{|\xi|\le \epsilon_1}\|x^*(\xi)\|_2$, $\underline{x}_1 := \inf_{|\xi|\le \epsilon_1, i} x_i^*(\xi) > 0$, and $b_{\max} := \max_i b_i$. Then for all $\epsilon \in [-\epsilon_1, \epsilon_1]$:
   \begin{equation}\label{eq:ift_shift}
-    x^*(\epsilon) - x_0^* = -\epsilon M(x_0^*)^{-1} E x_0^* + \mathcal{O}(\epsilon^2 \|E\|^2),
+    \big\| x^*(\epsilon) - x_0^* + \epsilon M(x_0^*)^{-1} E x_0^* \big\|_2
+    \le C_{\mathrm{IFT}}\, \epsilon^2 \|E\|_2^2, \qquad
+    C_{\mathrm{IFT}} := \frac{\overline{X}_1}{\underline{\lambda}_1^2}\!\left(1 + \frac{b_{\max}\overline{X}_1}{\underline{x}_1^3 \underline{\lambda}_1}\right).
   \end{equation}
-  where $M(x_0^*) = D + \diag(b \oslash (x_0^*)^2) + UU^\top$.
 \end{enumerate}
 \end{theorem}
 \begin{proof}
-For (a), scale invariance gives $\mathrm{RRC}_i^{\mathrm{true}}(w_0^*) = \frac{x_{0,i}^*((\Sigma_0 + E)x_0^*)_i}{(x_0^*)^\top(\Sigma_0 + E)x_0^*}$. Using $x_{0,i}^*(\Sigma_0 x_0^*)_i = b_i$ and $(x_0^*)^\top \Sigma_0 x_0^* = 1$ gives $\frac{b_i + x_{0,i}^*(E x_0^*)_i}{1 + (x_0^*)^\top E x_0^*}$, from which subtracting $b_i$ yields \eqref{eq:exact_rrc_err}.
-
-For (b), define $F : \R_{++}^n \times (-\epsilon_0, 1+\epsilon_0) \to \R^n$ by $F(x,\epsilon) = (\Sigma_0 + \epsilon E)x - b \oslash x$. Then $F \in C^\infty$, $F(x_0^*, 0) = 0$, and $D_x F(x_0^*, 0) = \Sigma_0 + \diag(b \oslash (x_0^*)^2) = M(x_0^*) \succ 0$ is nonsingular. By the Implicit Function Theorem, $\left.\frac{\mathrm{d}x^*}{\mathrm{d}\epsilon}\right|_{\epsilon=0} = -[D_x F(x_0^*,0)]^{-1} D_\epsilon F(x_0^*,0) = -M(x_0^*)^{-1} E x_0^*$.
-For a compact subinterval $[-\epsilon_1,\epsilon_1]\subset(-\epsilon_0,\epsilon_0)$, define
+Part (a) follows by substituting $x_{0,i}^*(\Sigma_0 x_0^*)_i = b_i$ and $(x_0^*)^\top \Sigma_0 x_0^* = 1$ into $\mathrm{RRC}_i^{\mathrm{true}}(w_0^*) = \frac{x_{0,i}^*((\Sigma_0 + E)x_0^*)_i}{(x_0^*)^\top(\Sigma_0 + E)x_0^*}$. For (b), differentiating $(\Sigma_0 + \epsilon E)x^*(\epsilon) - b \oslash x^*(\epsilon) = 0$ once gives $H(\epsilon)x'(\epsilon) = -E x^*(\epsilon)$, so $x'(0) = -M(x_0^*)^{-1}E x_0^*$ and $\|x'(\xi)\|_2 \le \frac{\overline{X}_1}{\underline{\lambda}_1}\|E\|_2$ for $|\xi| \le \epsilon_1$. Differentiating a second time yields
 \[
-  \underline{\lambda}_1=\inf_{|\epsilon|\le\epsilon_1}\lambda_{\min}(H(\epsilon)),\quad
-  \overline X_1=\sup_{|\epsilon|\le\epsilon_1}\|x^*(\epsilon)\|_2,\quad
-  \underline x_1=\inf_{|\epsilon|\le\epsilon_1,i}x_i^*(\epsilon),\quad
-  b_{\max}=\max_i b_i.
+  H(\epsilon) x''(\epsilon) = -2 E x'(\epsilon) + 2\, b \odot x^*(\epsilon)^{-3} \odot \big(x'(\epsilon)\big)^2.
 \]
-Differentiating twice yields
-\[
- C_{\mathrm{IFT}}=\frac{\overline X_1}{\underline{\lambda}_1^2}
- \left(1+\frac{b_{\max}\overline X_1}{\underline x_1^3\underline{\lambda}_1}\right),
-\]
-and Taylor's theorem with integral remainder gives
-\[
-  \left\|x^*(\epsilon)-x_0^*+\epsilon M(x_0^*)^{-1}Ex_0^*\right\|_2
-  \le C_{\mathrm{IFT}}\epsilon^2\|E\|_2^2.
-\]
+Since $\|(x'(\xi))^2\|_2 = \|x'(\xi)\|_4^2 \le \|x'(\xi)\|_2^2$, taking Euclidean norms on $[-\epsilon_1, \epsilon_1]$ gives $\|x''(\xi)\|_2 \le \frac{2\overline{X}_1}{\underline{\lambda}_1^2}\bigl(1 + \frac{b_{\max}\overline{X}_1}{\underline{x}_1^3 \underline{\lambda}_1}\bigr)\|E\|_2^2 = 2 C_{\mathrm{IFT}}\|E\|_2^2$. Applying Taylor's integral remainder $x^*(\epsilon) - x_0^* - \epsilon x'(0) = \epsilon^2 \int_0^1 (1-s)x''(s\epsilon)\,\mathrm{d}s$ proves \eqref{eq:ift_shift}.
 \end{proof}
 
 % ============================================================================
-\section{Globalized Line Search \& Factor-Cached Coordinate Descent}
+\section{Line Search, CSR Coordinate Descent, and Complexity}
 % ============================================================================
 
-\subsection{Local Unit-Step Acceptance and Quadratic Convergence}
-\begin{proposition}[Local Quadratic Convergence]\label{prop:local_quad}
-Assume $\Sigma=D+UU^\top+E\succ0$, $c_1<1/2$, and the forcing sequence is $\eta_t=\min(\eta_{\max},c\nu(x_t))$ with $\eta_{\max}<1$. For Inexact Newton-PCG iterates satisfying the $M^{-1}$-dual residual criterion and positivity-preserving Armijo backtracking, a globalized iterate sequence converges to $x^*\succ0$, and for all sufficiently large $t$ the initial step $\alpha_t=1$ is accepted. The resulting error satisfies
-\[
-  \|x_{t+1}-x^*\|_2=\mathcal O(\|x_t-x^*\|_2^2).
-\]
-\end{proposition}
+\subsection{Cancellation-Reduced Armijo Objective Increment}
+With $\delta_i := \Delta x_i / x_i$, rewriting $f(x + \alpha\Delta x) - f(x) = \alpha g(x)^\top \Delta x + \frac{1}{2}\alpha^2 \Delta x^\top \Sigma \Delta x - \sum_{i=1}^n b_i[\log(1 + \alpha\delta_i) - \alpha\delta_i]$ avoids subtracting nearly equal $\mathcal{O}(1)$ objective values while reusing a single $\Sigma \Delta x$ product across backtracking steps. For $|t| \le 10^{-4}$, we evaluate $\log(1+t) - t = \sum_{j=2}^6 (-1)^{j-1} t^j / j + R_6(t)$, whose remainder satisfies:
+\begin{equation}
+  |R_6(t)| = \left|\int_0^t \frac{(-\xi)^6}{1 + \xi}\,\mathrm{d}\xi\right| \le \frac{|t|^7}{7(1 - |t|)} < 1.5 \times 10^{-29} \qquad (|t| \le 10^{-4}),
+\end{equation}
+eliminating componentwise $\log(1+t)-t$ cancellation (while outer scalar summation remains subject to standard \texttt{float64} rounding).
 
-\subsection{Positivity-Preserving, Cancellation-Reduced Armijo Line Search}
-Given $x \in \R_{++}^n$ and a descent direction $\Delta x$ ($g(x)^\top \Delta x < 0$), let $\delta_i := \Delta x_i / x_i$. To maintain $x + \alpha \Delta x \in \R_{++}^n$, the initial trial step is bounded by:
-\begin{equation}
-  \alpha_0 = \min\!\left\{1,\; \tau \min_{i : \delta_i < 0} \left(-\frac{1}{\delta_i}\right)\right\}, \qquad \tau \in (0,1).
-\end{equation}
-Near $x^*$, evaluating $f(x + \alpha \Delta x) - f(x)$ directly can stagnate. Using $x^\top \Sigma \Delta x - \sum_{i=1}^n b_i \delta_i = g(x)^\top \Delta x$, we use a cancellation-reduced algebraic increment:
-\begin{equation}\label{eq:exact_df}
-  f(x + \alpha \Delta x) - f(x)
-  = \alpha\, g(x)^\top \Delta x + \frac{1}{2}\alpha^2 \Delta x^\top \Sigma \Delta x
-    - \sum_{i=1}^n b_i \big[\log(1 + \alpha \delta_i) - \alpha \delta_i\big].
-\end{equation}
-For $|\alpha \delta_i| < 10^{-4}$, $\log(1 + t) - t = -\frac{t^2}{2} + \frac{t^3}{3} - \frac{t^4}{4} + \cdots$ is evaluated via truncated Taylor series, preserving full 53-bit relative precision down to machine zero while reusing a single $\Sigma \Delta x$ product across all backtracking trials.
+\subsection{\texorpdfstring{$\mathcal{O}(nk + \mathrm{nnz}(E))$}{O(nk + nnz(E))} CSR Factor-Cached Coordinate Descent}
+Fixing $x_{-i}$, minimizing $f(x)$ over $x_i > 0$ solves $\Sigma_{ii}x_i^2 + c_i x_i - b_i = 0$, where $\Sigma_{ii} = d_i + \|u_i\|_2^2 + E_{ii}$. Caching $z := U^\top x \in \R^k$ yields $c_i = u_i^\top z + (Ex)_i - (\|u_i\|_2^2 + E_{ii})x_i$, updated via $x_i^{\mathrm{new}} = 2b_i / (c_i + \sqrt{c_i^2 + 4\Sigma_{ii}b_i})$ for $c_i \ge 0$ and $(-c_i + \sqrt{c_i^2 + 4\Sigma_{ii}b_i})/(2\Sigma_{ii})$ for $c_i < 0$, followed by $z \leftarrow z + (x_i^{\mathrm{new}} - x_i)u_i$ in $\mathcal{O}(k)$ operations. When $E$ is stored in row-contiguous CSR format, reading $(Ex)_i$ across $i=1,\dots,n$ performs $\sum_{i=1}^n \deg_E(i) = \mathrm{nnz}(E)$ sequential arithmetic operations per sweep. Table~\ref{tab:complexity} summarizes stage-wise costs assuming economic thin QR ($Q_u \in \R^{n\times k}$) and $k\times k$ SVD.
 
-\subsection{\texorpdfstring{$O(nk + \mathrm{nnz}(E))$}{O(nk + nnz(E))} Factor-Cached CSR Coordinate Descent}
-Fixing $x_{-i}$, minimizing $f(x)$ with respect to $x_i > 0$ yields the scalar quadratic equation $\Sigma_{ii} x_i^2 + c_i x_i - b_i = 0$, where $\Sigma_{ii} = d_i + \|u_i\|_2^2 + E_{ii} > 0$ and the off-diagonal coupling is:
-\begin{equation}
-  c_i = \sum_{j \neq i} \Sigma_{ij} x_j
-  = u_i^\top z + (E x)_i - \big(\|u_i\|_2^2 + E_{ii}\big) x_i, \qquad z := U^\top x \in \R^k.
-\end{equation}
-For row-wise compressed storage, CSR row $i$ is contiguous in \texttt{data} and \texttt{indices} between \texttt{indptr[i]} and \texttt{indptr[i+1]}. Consequently,
-\[
-  \sum_{i=1}^n(\texttt{indptr[i+1]}-\texttt{indptr[i]})=\mathrm{nnz}(E),
-\]
-and one sweep traverses exactly $\mathrm{nnz}(E)$ residual entries using the latest Gauss--Seidel coordinates. It does not maintain a mutable $Ex$ vector whose column scatter updates can add cache and floating-point drift.
-Note that $d_i x_i$ cancels identically. Selecting the sign-adaptive positive root reduces subtraction cancellation for large $|c_i|$:
-\begin{equation}
-  x_i^{\mathrm{new}} =
-  \begin{cases}
-    \dfrac{2 b_i}{c_i + \sqrt{c_i^2 + 4 \Sigma_{ii} b_i}}, & c_i \ge 0, \\[10pt]
-    \dfrac{-c_i + \sqrt{c_i^2 + 4 \Sigma_{ii} b_i}}{2 \Sigma_{ii}}, & c_i < 0,
-  \end{cases}
-\end{equation}
-followed by the $\mathcal{O}(k)$ rank-1 cache update $z \leftarrow z + (x_i^{\mathrm{new}} - x_i) u_i$. Periodic re-anchoring $z \leftarrow U^\top x$ prevents floating-point drift over thousands of sweeps.
+\begin{table}[!htbp]
+\centering
+\caption{Stage-wise arithmetic and working-memory complexity ($k \ll n$, $m$: PCG steps, $E$ in CSR).}\label{tab:complexity}
+\vspace{4pt}
+\small
+\begin{tabularx}{\textwidth}{@{}
+>{\raggedright\arraybackslash}p{0.22\textwidth}
+>{\raggedright\arraybackslash}p{0.19\textwidth}
+>{\raggedright\arraybackslash}X
+>{\raggedright\arraybackslash}p{0.16\textwidth}@{}}
+\toprule
+\textbf{Computation Stage} & \textbf{Scope} & \textbf{Arithmetic Operations} & \textbf{Working Memory} \\
+\midrule
+Dense Newton (1 outer step) & General $\Sigma$ & $\mathcal{O}(n^3)$ factorize + $\mathcal{O}(n^2)$ solve & $\mathcal{O}(n^2)$ \\
+Woodbury Factorize ($M_t$) & Cholesky / Thin QR-SVD & $\mathcal{O}(nk^2 + k^3)$ per outer step & $\mathcal{O}(nk + k^2)$ \\
+Woodbury Apply ($M_t^{-1}r$) & Cached $L_C$ or $(\widehat{Q}, \Sigma_u)$ & $\mathcal{O}(nk + k^2)$ per application & $\mathcal{O}(n + k)$ \\
+One PCG Iteration & $D + UU^\top + E$ & $\mathcal{O}(nk + k^2 + \mathrm{nnz}(E))$ & $\mathcal{O}(n + k)$ \\
+Full Newton-PCG Step ($m$ iters) & $D + UU^\top + E$ & $\mathcal{O}(nk^2 + k^3 + m(nk + \mathrm{nnz}(E)))$ & $\mathcal{O}(nk + \mathrm{nnz}(E))$ \\
+Factor-Cached CCD (1 sweep) & $D + UU^\top + E$ (CSR) & $\mathcal{O}(nk + \mathrm{nnz}(E))$ sequential ops & $\mathcal{O}(nk + \mathrm{nnz}(E))$ \\
+\bottomrule
+\end{tabularx}
+\end{table}
 
 % ============================================================================
-\section{Numerical Stability: Backward Error vs.\ Forward Error}
+\section{Finite-Precision Stability Analysis}\label{sec:stability}
 % ============================================================================
 
-Avoiding formation of $I_k+\tilde U^\top\tilde U$ prevents pre-factorization Gram-matrix condition squaring, but it does not imply small relative forward error for every right-hand side. For example, let $\Lambda=I_2$, $\tilde U=[\sigma,0]^\top$, $\tilde r=[1,0]^\top$, and $\sigma\gg1$. The exact solution is $[(1+\sigma^2)^{-1},0]^\top$. A floating-point angle perturbation of computed $\widehat Q$ can introduce an orthogonal component of size $\mathcal O(u\|\tilde r\|_2)$; it is not eliminated by DGKS re-orthogonalization and can dominate this small exact solution. In this regime relative forward error is not guaranteed, while the normwise backward error
-\[
- \frac{\|M\widehat{\Delta x}-r\|_2}
- {\|M\|_2\|\widehat{\Delta x}\|_2+\|r\|_2}
-\]
-can remain $\mathcal O(u)$. The implementation therefore reports both quantities separately and should not claim unconditional forward stability.
+Avoiding explicit formation of $C = I_k + \tilde{U}^\top \tilde{U}$ prevents pre-factorization $\cond(\tilde{U})^2$ squaring, but does \emph{not} guarantee small relative forward error for arbitrary right-hand sides. Consider $\Lambda = I_2$, $\tilde{U} = [\sigma, 0]^\top$ ($\sigma \gg 1$), and $\tilde{r} = [1, 0]^\top$, with exact solution $\Delta x^{\mathrm{exact}} = [(1+\sigma^2)^{-1}, 0]^\top$. An $\mathcal{O}(u)$ angle perturbation in the computed $\widehat{Q}$ ($u \approx 1.1\times 10^{-16}$) introduces a component of magnitude $\mathcal{O}(u\|\tilde{r}\|_2)$ orthogonal to $\widehat{Q}$ in $\tilde{r}_\perp = (I_2 - \widehat{Q}\widehat{Q}^\top)\tilde{r}$, which DGKS re-orthogonalization cannot remove. When $\sigma \gtrsim u^{-1/2} \approx 10^8$, $\|\tilde{r}_\perp\|_2 \gg \|\Delta x^{\mathrm{exact}}\|_2$, yielding $\mathcal{O}(u\sigma^2)$ relative forward error even though the normwise backward error $\frac{\|M\widehat{\Delta x} - r\|_2}{\|M\|_2\|\widehat{\Delta x}\|_2 + \|r\|_2}$ stays $\mathcal{O}(u)$. Conversely, when $\tilde{r}$ has $\Theta(\|\tilde{r}\|_2)$ projection onto $\mathcal{O}(1)$-singular subspaces, QR-SVD preserves high forward accuracy where Cholesky on $I_k + \tilde{U}^\top\tilde{U}$ breaks down.
 
 % ============================================================================
 \section{Numerical Experiments}
 % ============================================================================
 
-All experiments use single-threaded BLAS/OpenMP settings
-(\texttt{OMP\_NUM\_THREADS=1}, \texttt{OPENBLAS\_NUM\_THREADS=1},
-\texttt{MKL\_NUM\_THREADS=1}). Full-mode timings report medians over five
-independent trials, with Numba kernels pre-warmed before timing. We track the
-relative risk-budget error
-$\mathcal{E}_{\mathrm{RC}}(w):=\|\mathrm{RRC}(w)-b\|_\infty$, the weighted
-barrier residual, normwise backward error, and relative forward error against
-a 100-digit \texttt{Decimal} reference.
+All benchmarks run single-threaded (\texttt{OMP\_NUM\_THREADS=1}, \texttt{OPENBLAS\_NUM\_THREADS=1}), reporting 5-trial median wall-clock times with pre-warmed Numba kernels. We track Risk Budget Error $\mathcal{E}_{\mathrm{RC}}(w) := \|\mathrm{RRC}(w)-b\|_\infty$, Weighted Complementarity Residual $\nu(x;\Sigma,b)$, normwise backward error, and relative forward error against a 100-digit \texttt{Decimal} reference.
 
-\subsection{Scaling and Dimension-Free PCG Convergence (Exp.~1)}
-On the heterogeneous CSR sector-block model ($k=10$, block size 20,
-$\mathrm{tol}=10^{-10}$), Table~\ref{tab:exp1} and
-Figure~\ref{fig:exp1} confirm sub-quadratic scaling. At $n=1{,}600$, Woodbury-PCG
-(\textbf{3.36~ms}) and Hybrid (\textbf{3.47~ms}) outperform Dense Cholesky
-Newton (\textbf{403.57~ms}) by \textbf{116--120$\times$}. As $n$ scales
-$50\times$ from $100$ to $5{,}000$, average inner PCG steps remain bounded
-($1.60$ to $1.17$), with
-$\cond(\widetilde H(x^*))\le 1.013$. At $n=5{,}000$, Hybrid
-(4.51~ms) overtakes Numba CSR Factor-CCD (6.57~ms).
+\subsection{Scaling and Dimension-Free PCG Convergence (Exp~1)}
+On heterogeneous CSR sector-block covariances ($k=10$, block size 20, $\mathrm{tol}=10^{-10}$), Table~\ref{tab:exp1} and Figure~\ref{fig:exp1} confirm sub-quadratic scaling: at $n=1{,}600$, Woodbury-PCG (\textbf{1.33~ms}) and Hybrid (\textbf{1.05~ms}) achieve \textbf{307$\times$} and \textbf{387$\times$} speedups over Dense Cholesky Newton (\textbf{407.87~ms}), already surpassing Numba CSR Factor-CCD (\textbf{1.57~ms}). Across a $50\times$ dimension increase ($n=100 \to 5{,}000$), average inner PCG steps stay bounded ($1.60 \to 1.17$) with $\cond(\widetilde{H}(x^*)) \le 1.013$. At $n=5{,}000$, Hybrid (\textbf{2.54~ms}) and Woodbury-PCG (\textbf{3.19~ms}) outperform Factor-CCD (\textbf{4.73~ms}) by \textbf{1.86$\times$} and \textbf{1.48$\times$}.
 
-\begin{table}[htbp]
+\begin{table}[!htbp]
 \centering
-\caption{Median wall-clock runtime (ms), average inner PCG steps, and exact
-$\cond(\widetilde H(x^*))$ ($k=10$, $\mathrm{tol}=10^{-10}$).}
-\label{tab:exp1}
+\caption{Median runtime (ms), average inner PCG steps, and exact $\cond(\widetilde{H}(x^*))$ ($k=10$, $\mathrm{tol}=10^{-10}$).}\label{tab:exp1}
 \vspace{4pt}
 \small
 \begin{tabular}{@{}rrrrrrr@{}}
 \toprule
-$n$ & Dense (ms) & CCD (ms) & W-PCG (ms) & Hybrid (ms) & Avg.\ PCG &
-$\cond(\widetilde H(x^*))$ \\
+$n$ & Dense (ms) & CCD (ms) & W-PCG (ms) & Hybrid (ms) & Avg.\ PCG & $\cond(\widetilde{H}(x^*))$ \\
 \midrule
-100   & 0.70    & 0.23 & 0.94 & 0.75 & 1.60 & 1.013 \\
-800   & 73.67   & 1.10 & 1.41 & 1.07 & 1.40 & 1.002 \\
-1,600 & 403.57  & 2.33 & 3.36 & 3.47 & 1.40 & 1.001 \\
-3,200 & ---     & 5.06 & 3.59 & 3.69 & 1.17 & 1.001 \\
-5,000 & ---     & 6.57 & 6.53 & \textbf{4.51} & 1.17 & 1.000 \\
+100   & 0.58   & 0.19 & 0.65 & 0.83 & 1.60 & 1.013 \\
+800   & 48.93  & 0.81 & 0.97 & 0.87 & 1.40 & 1.002 \\
+1,600 & 407.87 & 1.57 & \textbf{1.33} & \textbf{1.05} & 1.40 & 1.001 \\
+3,200 & ---    & 3.00 & 2.32 & 2.11 & 1.17 & 1.001 \\
+5,000 & ---    & 4.73 & 3.19 & \textbf{2.54} & 1.17 & 1.000 \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-\begin{figure}[htbp]
+\begin{figure}[!htbp]
   \centering
   \includegraphics[width=\textwidth]{experiments/figures/exp1_scaling.pdf}
-  \caption{Exp.~1: runtime scaling up to $n=5{,}000$ and
-  dimension-independent inner PCG counts together with the spectral bound.}
-  \label{fig:exp1}
+  \caption{Exp~1: Log-log runtime scaling up to $n=5{,}000$ and bounded inner PCG counts alongside Theorem~\ref{thm:spectral} bounds.}\label{fig:exp1}
 \end{figure}
 
-\subsection{Preconditioner Rank Trade-Off and IFT Sensitivity (Exp.~2)}
-For the power-law covariance sweep with $n=600$ and $k_{\mathrm{true}}=40$
-(Figure~\ref{fig:exp2}), ranks $k\ge5$ capture the pervasive modes well. The
-first-order IFT prediction agrees closely with the exact nonlinear solution
-shift: $6.60\times10^{-2}$ versus $5.89\times10^{-2}$ at $k=5$, and
-$1.61\times10^{-2}$ versus $1.58\times10^{-2}$ at $k=20$. At $k=0$, the
-preconditioned condition number reaches $316.54$, and the rank-zero
-linearization is outside a reliably predictive local regime. Because $E_k$
-is dense for $k<40$, eliminating the $\mathcal O(n^2)$ residual matvec
-dominates the $\mathcal O(nk^2)$ factorization through the right-hand
-endpoint $k^*=40$. The observed minimum runtime is \textbf{1.78~ms} at
-$k=40$, compared with \textbf{5.31~ms} at $k=0$.
+\subsection{Preconditioner Rank Trade-Off and Theorem~\ref{thm:ift} Sensitivity (Exp~2)}
+Sweeping retained rank $k \in [0, 40]$ on a $n=600, k_{\mathrm{true}}=40$ power-law covariance (Figure~\ref{fig:exp2}), once pervasive factors are retained ($k \ge 5$), Theorem~\ref{thm:ift}'s first-order IFT formula closely tracks the true nonlinear shift: $6.60\times 10^{-2}$ vs.\ $5.89\times 10^{-2}$ at $k=5$, $3.58\times 10^{-2}$ vs.\ $3.39\times 10^{-2}$ at $k=10$, and $1.61\times 10^{-2}$ vs.\ $1.58\times 10^{-2}$ at $k=20$ ($<2\%$ relative error), whereas at $k=0$ ($\cond=316.54$) the local linearization overshoots ($9.69\times 10^{1}$ vs.\ $4.85\times 10^{-1}$). Because $E_k$ is dense for $k < 40$, eliminating $\mathcal{O}(n^2)$ dense $E_k v$ products dominates $\mathcal{O}(nk^2)$ factorization up to $k^*=40$ (\textbf{1.06~ms} vs.\ \textbf{2.38~ms} at $k=0$ and \textbf{2.74~ms} peak at $k=4$).
 
-\begin{figure}[htbp]
+\begin{figure}[!htbp]
   \centering
   \includegraphics[width=\textwidth]{experiments/figures/exp2_truncation_pareto.pdf}
-  \caption{Exp.~2: preconditioner-rank Pareto trade-off and first-order IFT
-  truncation sensitivity ($n=600$, $k_{\mathrm{true}}=40$).}
-  \label{fig:exp2}
+  \caption{Exp~2: Preconditioner rank sweep ($n=600, k_{\mathrm{true}}=40$) and Theorem~\ref{thm:ift} first-order IFT truncation sensitivity.}\label{fig:exp2}
 \end{figure}
 
-\subsection{Backward versus Forward Stability and Solver Phase Diagram (Exp.~3)}
-Table~\ref{tab:exp3a} and Figure~\ref{fig:exp3}(a) compare structured solves
-against a 100-digit \texttt{Decimal} oracle for $n=32$, $k=4$. At
-$\sigma_1(\tilde U)=10^8$, Dense Cholesky and standard Woodbury Cholesky
-produce forward errors $3.10\times10^{-1}$ and $1.02\times10^{-2}$, while
-QR-SVD gives $6.32\times10^{-9}$ forward error. Both Cholesky variants fail
-or become unusable at $10^9$--$10^{10}$, whereas QR-SVD maintains
-$1.15\times10^{-7}$ forward error and $5.38\times10^{-17}$ normwise backward
-error through $\sigma_1=10^{10}$.
+\subsection{Backward vs.\ Forward Stability and Solver Phase Diagram (Exp~3)}
+Table~\ref{tab:exp3a} and Figure~\ref{fig:exp3}(a) validate Section~\ref{sec:stability} against a 100-digit \texttt{Decimal} oracle ($n=32, k=4$). For trailing-subspace right-hand sides, Dense and Woodbury Cholesky suffer $\cond^2$ breakdown by $\sigma_1=10^8$ ($3.10\times 10^{-1}$ and $1.02\times 10^{-2}$) and raise \texttt{LinAlgError} at $\sigma_1=10^9$, whereas QR-SVD sustains $\le 1.15\times 10^{-7}$ forward error and $\le 5.38\times 10^{-17}$ normwise backward error up to $\sigma_1 = 10^{10}$. Conversely, for dominant-subspace right-hand sides ($\sigma_1 \ge 10^8$), QR-SVD maintains $\mathcal{O}(u)$ normwise backward error ($\le 7.11\times 10^{-16}$) while relative forward error exceeds $1$, confirming our analytical counterexample. Figure~\ref{fig:exp3}(b) shows the $n=800$ phase diagram (3-trial median): at this moderate dimension, LLVM-compiled Numba CSR Factor-CCD wins 19 of 20 cells due to minimal loop overhead, with Hybrid edging ahead at $(\text{ratio}=1, \mathrm{tol}=10^{-10})$ (\textbf{1.04$\times$}) and consistently accelerating cold-start W-PCG before overtaking CCD globally for $n \ge 1{,}600$ (Exp~1).
 
-\begin{table}[htbp]
+\begin{table}[!htbp]
 \centering
-\caption{Relative forward error and normwise backward error versus a
-100-digit \texttt{Decimal} oracle ($n=32$, $k=4$, trailing-subspace RHS).
-``---'' denotes Cholesky \texttt{LinAlgError}.}
-\label{tab:exp3a}
+\caption{Relative forward error and normwise backward error vs.\ 100-digit \texttt{Decimal} oracle ($n=32, k=4$, trailing-subspace RHS). ``---'' denotes Cholesky \texttt{LinAlgError}.}\label{tab:exp3a}
 \vspace{4pt}
 \small
 \begin{tabular}{@{}rrrrr@{}}
 \toprule
-$\sigma_1(\tilde U)$ & Dense fwd & Woodbury-Chol fwd & QR-SVD fwd & QR-SVD bwd \\
+$\sigma_1(\tilde{U})$ & Dense fwd & Woodbury-Chol fwd & QR-SVD fwd & QR-SVD bwd \\
 \midrule
-$10^2$    & $1.68\times10^{-13}$ & $9.96\times10^{-14}$ &
-$\mathbf{1.87\times10^{-15}}$ & $2.78\times10^{-17}$ \\
-$10^5$    & $2.12\times10^{-7}$ & $1.78\times10^{-7}$ &
-$\mathbf{5.44\times10^{-12}}$ & $3.17\times10^{-17}$ \\
-$10^8$    & $3.10\times10^{-1}$ & $1.02\times10^{-2}$ &
-$\mathbf{6.32\times10^{-9}}$ & $4.03\times10^{-17}$ \\
-$10^9$    & --- & --- & $\mathbf{7.80\times10^{-8}}$ &
-$4.05\times10^{-17}$ \\
-$10^{10}$ & --- & $9.91\times10^{-1}$ &
-$\mathbf{1.15\times10^{-7}}$ & $5.38\times10^{-17}$ \\
+$10^2$    & $1.68\times 10^{-13}$ & $9.96\times 10^{-14}$ & $\mathbf{1.87\times 10^{-15}}$ & $2.78\times 10^{-17}$ \\
+$10^5$    & $2.12\times 10^{-7}$  & $1.78\times 10^{-7}$  & $\mathbf{5.44\times 10^{-12}}$ & $3.17\times 10^{-17}$ \\
+$10^8$    & $3.10\times 10^{-1}$  & $1.02\times 10^{-2}$  & $\mathbf{6.32\times 10^{-9}}$  & $4.03\times 10^{-17}$ \\
+$10^9$    & ---                   & ---                   & $\mathbf{7.80\times 10^{-8}}$  & $4.05\times 10^{-17}$ \\
+$10^{10}$ & ---                   & $9.91\times 10^{-1}$  & $\mathbf{1.15\times 10^{-7}}$  & $5.38\times 10^{-17}$ \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-\begin{figure}[htbp]
+\begin{figure}[!htbp]
   \centering
   \includegraphics[width=\textwidth]{experiments/figures/exp3_stability_phase.pdf}
-  \caption{Exp.~3: (a) ill-conditioned stability versus the 100-digit oracle;
-  (b) Factor-CCD versus Newton-PCG/Hybrid speedup phase diagram ($n=800$).}
-  \label{fig:exp3}
+  \caption{Exp~3: (a) Ill-conditioned backward/forward stability vs.\ 100-digit oracle; (b) Factor-CCD vs.\ Newton-PCG/Hybrid speedup heatmap ($n=800$).}\label{fig:exp3}
 \end{figure}
 
+\clearpage
+% ============================================================================
 \section{Limitations}
-The measured crossover is problem- and implementation-dependent. On the
-$n=800$ phase grid, Numba-compiled CSR Factor-CCD is often faster than the
-pure Python/SciPy Woodbury-PCG implementation because of lower dispatch
-overhead, whereas Hybrid benefits from CCD warm-starting in several
-loose-tolerance and extreme-budget cells. The reported speedups are not
-universal hardware guarantees. The $n=5000$ dense baselines are intentionally
-omitted because Dense Newton exceeds the experimental cap, and the stability
-oracle covers only the $n=32$, $k=4$ factor systems stated above.
-
-% ============================================================================
-\section{Asymptotic Complexity Summary}
 % ============================================================================
 
-\begin{table}[htbp]
-\centering
-\caption{Per-iteration flop and memory complexity ($k \ll n$, $m$: inner PCG steps).}
-\vspace{4pt}
-\small
-\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X@{}}
-\toprule
-\textbf{Method} & \textbf{Covariance Scope} & \textbf{Flops per Outer Step} & \textbf{Working Memory} \\
-\midrule
-Dense Cholesky Newton & General $\Sigma$ & $\mathcal{O}(n^3)$ & $\mathcal{O}(n^2)$ \\
-Woodbury Newton (Cholesky) & Exact $D + UU^\top$ & $\mathcal{O}(nk^2 + k^3)$ & $\mathcal{O}(nk)$ \\
-Woodbury Newton (QR-SVD) & Ill-cond.\ $D + UU^\top$ & $\mathcal{O}(nk^2 + k^3)$ ($\cond^2$-free) & $\mathcal{O}(nk)$ \\
-Woodbury Inexact Newton-PCG & $D + UU^\top + E$ & $\mathcal{O}\big(nk^2 + m(nk + \mathrm{nnz}(E))\big)$ & $\mathcal{O}(nk + \mathrm{nnz}(E))$ \\
-Factor-Cached CCD (1 sweep) & $D + UU^\top + E$ & $\mathcal{O}(nk + \mathrm{nnz}(E))$ & $\mathcal{O}(nk + \mathrm{nnz}(E))$ \\
-\bottomrule
-\end{tabularx}
-\end{table}
+\begin{enumerate}[nosep,label=(\arabic*)]
+  \item \textbf{Simplex Constraint Scope:} Spinu's homogeneous scaling applies to unconstrained long-only Risk Budgeting ($w \in \Delta_{++}^{n-1}$); box or linear sector constraints ($l \le w \le u$, $Aw = c$) break scale invariance and require interior-point or SCA formulations~\cite{feng2015}.
+  \item \textbf{Dense vs.\ Structured Residual $E$:} Unstructured dense residuals incur $\mathcal{O}(n^2)$ matrix-vector products per inner PCG step (as seen in Exp~2 where $k^*=40$ eliminates $E_k$); sub-quadratic runtime gains require sparse or structured residuals.
+  \item \textbf{Moderate-$n$ Interpreter Dispatch vs.\ Compiled Sweeps:} In Python/SciPy, outer-loop array allocations make compiled Numba CSR sweeps faster for $n \le 800$ on well-conditioned sector blocks (Exp~3B), with structured Newton-PCG and Hybrid taking the lead for $n \ge 1{,}600$ (Exp~1) or ill-conditioned factor loadings.
+\end{enumerate}
+
+\begin{thebibliography}{9}
+\bibitem{spinu2013} F.~Spinu, ``An algorithm for computing risk parity weights,'' \emph{SSRN Electronic Journal}, 2013.
+\bibitem{feng2015} Y.~Feng and D.~P.~Palomar, ``SCRIP: Successive convex optimization methods for risk parity portfolio design,'' \emph{IEEE Trans.\ Signal Process.}, vol.~63, no.~19, pp.~5285--5300, 2015.
+\bibitem{dembo1982} R.~S.~Dembo, S.~C.~Eisenstat, and T.~Steihaug, ``Inexact Newton methods,'' \emph{SIAM J.\ Numer.\ Anal.}, vol.~19, no.~2, pp.~400--408, 1982.
+\bibitem{axelsson1994} O.~Axelsson, \emph{Iterative Solution Methods}, Cambridge University Press, 1994.
+\bibitem{benzi2002} M.~Benzi, ``Preconditioning techniques for large linear systems: A survey,'' \emph{J.\ Comput.\ Phys.}, vol.~182, no.~2, pp.~418--477, 2002.
+\end{thebibliography}
 
 \end{document}

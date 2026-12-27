@@ -12,7 +12,7 @@ Built around Spinu's strictly convex logarithmic barrier formulation and inspire
 
 ## Key Verified Results
 
-* **Sub-Quadratic Scaling (Exp 1):** At $n=1{,}600$ ($k=10$, CSR sector-block residual, $\mathrm{tol}=10^{-10}$), Woodbury-PCG (**3.36 ms**) and Hybrid (**3.47 ms**) achieve **116×–120× speedup** over Dense Cholesky Newton (**403.57 ms**). At $n=5{,}000$, Hybrid (**4.51 ms**) overtakes Numba CSR Factor-CCD (**6.57 ms**, **1.46×**) while average inner PCG steps stay strictly $O(1)$ (`1.60 → 1.17` across a 50× dimension increase).
+* **Sub-Quadratic Scaling (Exp 1):** At $n=1{,}600$ ($k=10$, CSR sector-block residual, $\mathrm{tol}=10^{-10}$), Woodbury-PCG (**1.33 ms**) and Hybrid (**1.05 ms**) achieve **307×–387× speedup** over Dense Cholesky Newton (**407.87 ms**), already surpassing Numba CSR Factor-CCD (**1.57 ms**). At $n=5{,}000$, Hybrid (**2.54 ms**) and Woodbury-PCG (**3.19 ms**) beat Factor-CCD (**4.73 ms**) by **1.86×** and **1.48×**, while average inner PCG steps stay strictly $\mathcal{O}(1)$ (`1.60 → 1.17`).
 * **Ill-Conditioned Stability vs. 100-Digit Oracle (Exp 3A):** On factor systems up to $\sigma_1(\tilde{U}) = 10^{10}$, Dense Cholesky and standard capacitance Woodbury suffer $\kappa^2$ breakdown by $\sigma_1 = 10^8$ (`3.10e-1` / `1.02e-2`) and fail at $\sigma_1 = 10^9$ (`LinAlgError`), whereas QR-SVD sustains **`1.15e-7` forward error** and **`5.38e-17` normwise backward error**.
 * **First-Order Truncation Sensitivity (Exp 2):** Once pervasive modes are captured ($k \ge 5$), Theorem 5.1's closed-form Implicit Function Theorem formula predicts exact nonlinear solution shifts within **< 2%** at $k = 20$ (`1.61e-2` predicted vs. `1.58e-2` exact).
 * **External Cross-Validation & CI:** Verified against Palomar's official `riskparityportfolio` documentation fixture (`< 1e-7`), independent non-Spinu primal SciPy `SLSQP`, and optional live `riskparityportfolio.vanilla.design` / `RiskParityPortfolio` SCA parity tests. GitHub Actions runs the test suite on Python 3.10–3.12.
@@ -40,13 +40,13 @@ Built around Spinu's strictly convex logarithmic barrier formulation and inspire
 
 | $n$ | Dense (ms) | Factor-CCD (ms) | W-PCG (ms) | Hybrid (ms) | Avg. PCG | $\kappa_2(\widetilde{H}(x^*))$ |
 |---:|---:|---:|---:|---:|---:|---:|
-| 100 | 0.70 | 0.23 | 0.94 | 0.75 | 1.60 | 1.013 |
-| 800 | 73.67 | 1.10 | 1.41 | 1.07 | 1.40 | 1.002 |
-| 1,600 | 403.57 | 2.33 | 3.36 | 3.47 | 1.40 | 1.001 |
-| 3,200 | — | 5.06 | 3.59 | 3.69 | 1.17 | 1.001 |
-| 5,000 | — | 6.57 | 6.53 | **4.51** | 1.17 | 1.000 |
+| 100 | 0.58 | 0.19 | 0.65 | 0.83 | 1.60 | 1.013 |
+| 800 | 48.93 | 0.81 | 0.97 | 0.87 | 1.40 | 1.002 |
+| 1,600 | 407.87 | 1.57 | **1.33** | **1.05** | 1.40 | 1.001 |
+| 3,200 | — | 3.00 | 2.32 | 2.11 | 1.17 | 1.001 |
+| 5,000 | — | 4.73 | 3.19 | **2.54** | 1.17 | 1.000 |
 
-> **Honest Crossover Finding (Exp 3B):** At moderate scale ($n = 800$) with well-conditioned blocks, Numba-compiled CSR Factor-CCD (`0.54–1.25 ms`) outperforms pure Python/SciPy Woodbury-PCG (`1.52–4.41 ms`) on most grid cells due to lower outer-loop dispatch overhead; Hybrid (CCD warm-start + PCG) wins at loose tolerances (`1.56×`), extreme $10^6$ budget dispersion (`1.09×`), and large scale ($n = 5{,}000$: `1.46×`).
+> **Honest Crossover Finding (Exp 3B):** At moderate scale ($n = 800$) with well-conditioned blocks, LLVM-compiled Numba CSR Factor-CCD wins 19 of 20 `(budget_ratio, tol)` grid cells due to minimal per-sweep dispatch overhead, with Hybrid edging ahead at `(1, 1e-10)` (`1.04×`) and consistently improving over cold-start W-PCG before overtaking CCD globally for $n \ge 1{,}600$ (`1.48×–1.86×` at $n = 5{,}000$).
 
 ---
 
@@ -65,6 +65,7 @@ src/lowrank_rp/
     factor_ccd.py         # Numba O(nk + nnz(E)) CSR Factor-CCD + Hybrid warm-start
 app/
   dashboard.py            # 4-tab Streamlit live market & rolling backtest dashboard
+  i18n.py                 # Dashboard localization strings
 math_fomulae.tex          # Complete proofs (Thm. 3.1, Thm. 4.1, Cor. 4.2, Thm. 5.1) & experiments
 experiments/              # Single-threaded reproducible scripts, CSV results & 300 DPI figures
 tests/                    # Solver, cross-solver, market-data, 100-digit oracle & Palomar tests
@@ -102,3 +103,9 @@ python -m streamlit run app/dashboard.py
 pip install -e ".[palomar]"
 pytest tests/test_palomar_crossval.py -v
 ```
+## Ending
+All the last, well done. Interestingly the essay originated from an idea by me in October when delve into the latent space of world model, which was not intended for finance first. 
+
+Then I came up with that why not deploy the idea of lowrank-rp in finance? Thus I discussed with several Gen-AI, and extended the plain formulae into a small essay, refining many assertions and developing rigor. 
+
+It is not perfect, but it teaches me much of the world of finance and math, and the art of human-AI orchestration which I'm convinced that is most significant in this era.

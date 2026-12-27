@@ -43,12 +43,11 @@ def solve_dense_newton(
     iterations = 0
     for iterations in range(max_iter + 1):
         residual_norm = barrier_residual_norm(prob, x, sigma_x)
-        history.append(residual_norm)
         if residual_norm <= tol:
             sigma_x = covariance @ x
             residual_norm = barrier_residual_norm(prob, x, sigma_x)
-            history[-1] = residual_norm
             f_x = objective(prob, x, sigma_x=sigma_x)
+        history.append(residual_norm)
         if solver_converged(prob, x, sigma_x, tol):
             converged = True
             break

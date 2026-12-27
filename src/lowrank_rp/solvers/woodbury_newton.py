@@ -164,14 +164,13 @@ def solve_woodbury_newton(
     iterations = 0
     for iterations in range(max_iter + 1):
         residual_norm = barrier_residual_norm(work_prob, x, sigma_x)
-        history.append(residual_norm)
         if residual_norm <= tol:
             sigma_x = work_prob.cov.matvec(x)
             residual_norm = barrier_residual_norm(work_prob, x, sigma_x)
-            history[-1] = residual_norm
             value = 0.5 * float(np.dot(x, sigma_x)) - float(
                 np.dot(work_prob.b, np.log(x))
             )
+        history.append(residual_norm)
         if solver_converged(work_prob, x, sigma_x, tol):
             converged = True
             break

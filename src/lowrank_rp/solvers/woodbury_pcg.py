@@ -128,12 +128,11 @@ def solve_woodbury_pcg(
 
     for iterations in range(max_iter + 1):
         residual_norm = barrier_residual_norm(prob, x, sigma_x)
-        barrier_history.append(residual_norm)
         if residual_norm <= tol:
             sigma_x = prob.cov.matvec(x)
             residual_norm = barrier_residual_norm(prob, x, sigma_x)
-            barrier_history[-1] = residual_norm
             value = objective(prob, x, sigma_x=sigma_x)
+        barrier_history.append(residual_norm)
         if solver_converged(prob, x, sigma_x, tol):
             converged = True
             break
